@@ -28,7 +28,7 @@ import segno
 from numpy.fft import irfft2, rfft2
 from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageTk
 
-SURUM = "4.22"
+SURUM = "4.23"
 UYGULAMA = "Balık Botu Nöbeti"
 NT = os.name == "nt"
 KOK = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
@@ -725,10 +725,14 @@ class DugmeBulucu(SablonBulucu):
     KABA = 4000
     REF = 951                 # şablonun kesildiği oyun genişliği
 
+    def __init__(self, ornek, aralik=(.75, .9, 1.05, 1.25)):
+        self.aralik = aralik
+        super().__init__(ornek)
+
     def ara(self, g, esik=.85):
         """(x, y, ölçek, benzerlik) ya da None"""
         tahmin, en = g.size[0] / self.REF, None
-        for c in (.75, .9, 1.05, 1.25):
+        for c in self.aralik:
             r = self.bul(g, esik=0, yakin=tahmin * c)
             if r and (en is None or r[3] > en[3]):
                 en = r
@@ -751,7 +755,12 @@ def giris_bulucu(ad):
     """Giriş ekranlarını arayan bulucular (ilk istendiğinde kurulur)"""
     if ad not in _giris_bulucu:
         im = Image.open(veri(ad + ".png"))
-        _giris_bulucu[ad] = DugmeBulucu(im) if ad == "balikbotu" else SablonBulucu(im, KARAKTER_DEGISKEN if ad == "karakter" else ())
+        if ad == "balikbotu":
+            _giris_bulucu[ad] = DugmeBulucu(im)
+        elif ad == "legal":
+            _giris_bulucu[ad] = DugmeBulucu(im, (.6, .75, .9, 1.05, 1.25, 1.5))
+        else:
+            _giris_bulucu[ad] = SablonBulucu(im, KARAKTER_DEGISKEN if ad == "karakter" else ())
     return _giris_bulucu[ad]
 
 
@@ -1816,9 +1825,9 @@ class Duzen(threading.Thread):
         im = e.yakala(h, kutu, True)
         return None if im is None or im.convert("L").getextrema()[1] < 8 else parlak(im)
 
-    def _bot_dugmesi(self, g):
-        """Görüntüdeki Balık Botu düğmesinin orta noktası"""
-        b = giris_bulucu("balikbotu")
+    def _yer_bul(self, g, ad):
+        """Görüntüdeki küçük şablonun (düğme, kısayol) orta noktası"""
+        b = giris_bulucu(ad)
         r = b.ara(g)
         return (r[0] + b.W * r[2] / 2, r[1] + b.H * r[2] / 2) if r else None
 
@@ -1868,7 +1877,7 @@ class Duzen(threading.Thread):
 
     def _giris_tek(self, ad):
         """Bir pencerenin giriş zinciri: her turda önce bak, sonra duruma göre davran"""
-        son, tik, f1 = time.time() + self.GIRIS, 0.0, 0.0
+        son, tik, gir = time.time() + self.GIRIS, 0.0, 0.0
         while time.time() < son and not self.iptal.is_set():
             h = self.bul().get(ad)
             g = self._goruntu(h) if h else None
@@ -1877,31 +1886,31 @@ class Duzen(threading.Thread):
                     LOG.info("%s: Balık Botu paneli açık, giriş tamam", ad)
                     self._soyle(f"{ad} oyuna girdi", "iyi")
                     return
-                karar = self._karar(g, time.time() - tik >= 10, time.time() - f1 >= 20)
+                karar = self._karar(g, time.time() - tik >= 10, time.time() - gir >= 15)
                 if karar:
                     with self.eylem:
                         oldu = self._uygula(ad, h, karar)
                     if oldu == "bot":
                         tik = time.time()
-                    elif oldu == "f1":
-                        f1 = time.time()
+                    elif oldu == "legal":
+                        gir = time.time()
             if not self._uyu(3):
                 return
         if not self.iptal.is_set():
             LOG.warning("%s: giriş tamamlanamadı", ad)
             self._soyle(f"{ad} oyuna giremedi", "uyari")
 
-    def _karar(self, g, tiklanabilir, f1_vakti):
-        """Görüntüye bakıp ne yapılacağına karar ver"""
+    def _karar(self, g, tiklanabilir, girilebilir):
+        """Görüntüye bakıp ne yapılacağına karar ver; tanımadığı ekranda hiçbir şey yapmaz"""
         if giris_bulucu("sunucu").bul(g, esik=.75):
             return "sunucu"
         if giris_bulucu("karakter").bul(g, esik=.75):
             return "karakter"
-        if not tiklanabilir:
-            return None
-        if self._bot_dugmesi(g):
+        if tiklanabilir and self._yer_bul(g, "balikbotu"):
             return "bot"
-        return "f1" if f1_vakti else None
+        if girilebilir and self._yer_bul(g, "legal"):
+            return "legal"
+        return None
 
     def _uygula(self, ad, h, karar):
         """Kararı uygula; sıra beklerken ekran değişmiş olabilir diye önce yeniden bak"""
@@ -1914,17 +1923,12 @@ class Duzen(threading.Thread):
             if giris_bulucu(karar).bul(g, esik=.75) and self._tus_bas(h, 0x0D, 0x1C):
                 LOG.info("%s: %s seçiminde Enter", ad, karar)
             return None
-        if karar == "bot":
-            if panel_bulucu().bul(g, esik=.58):
-                return None                     # panel bu arada açılmış, tıklama
-            yer = self._bot_dugmesi(g)
-            if yer and self._tikla(h, *yer):
-                LOG.info("%s: Balık Botu düğmesine tıklandı", ad)
-                return "bot"
-            return None
-        if self._tus_bas(h, 0x70, 0x3B):
-            LOG.info("%s: giriş kısayolu (F1)", ad)
-            return "f1"
+        if karar == "bot" and panel_bulucu().bul(g, esik=.58):
+            return None                         # panel bu arada açılmış, tıklama
+        yer = self._yer_bul(g, "balikbotu" if karar == "bot" else "legal")
+        if yer and self._tikla(h, *yer):
+            LOG.info("%s: %s tıklandı", ad, "Balık Botu düğmesi" if karar == "bot" else "giriş kısayolu")
+            return karar
         return None
 
     def _hepsini_kapat(self):
@@ -2668,7 +2672,7 @@ class Arayuz:
         anahtar("Bot durunca bilgisayarda da ses çal", "ses")
         anahtar("Botlar çalışırken bilgisayar uyumasın", "uyutma")
         anahtar("Pencereler yerleşince hesaba gir", "oto_giris",
-                "Her pencerede sayfadaki giriş kısayoluna F1 ile basar")
+                "Sayfadaki giriş kısayolunu, sunucu ve karakter seçimini, Balık Botu düğmesini görüp sırayla halleder")
         anahtar("Hepsini aç derken Dolphin profillerini de başlat", "dolphin_oto",
                 "Dolphin Anty açıldıktan sonra Alfa 1, 2 ve 3'ü tek tek Start'a basmadan başlatır")
         anahtar("Üstünü kapatan pencereyi saydamlaştır", "saydam",
