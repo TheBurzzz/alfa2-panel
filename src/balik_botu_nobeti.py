@@ -28,7 +28,7 @@ import segno
 from numpy.fft import irfft2, rfft2
 from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageTk
 
-SURUM = "4.28"
+SURUM = "4.29"
 UYGULAMA = "Balık Botu Nöbeti"
 NT = os.name == "nt"
 KOK = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
@@ -1714,7 +1714,7 @@ class Duzen(threading.Thread):
         self.ekran, self.cikti, self.ayar, self.isler = ekran, cikti, ayar, queue.Queue()
         self.kimlik, self.kapatilan = {}, set()
         self.iptal, self.eylem = threading.Event(), threading.Lock()
-        self.sira = threading.Semaphore(1)      # aynı anda tek pencere giriş yapsın
+        self.sira_kilit, self.sira_sahip, self.sira_isteyen = threading.Lock(), None, {}
         u, k, n = ekran.u, ekran.k, ctypes.WinDLL("ntdll")
         H, B, I = wintypes.HWND, wintypes.BOOL, ctypes.c_int
         for f, don, arg in (
@@ -1884,6 +1884,30 @@ class Duzen(threading.Thread):
         for t in isler:
             t.join()
 
+    @staticmethod
+    def _oncelik(ad):
+        """Sırada kim önde: Firefox en hızlı yüklendiği için önce o"""
+        return (0 if ad == "Firefox" else 1, dogal(ad))
+
+    def _sira_al(self, ad):
+        """Sıra boşsa ve bekleyenlerin en öncelikllisi bizsek sırayı al"""
+        with self.sira_kilit:
+            an = time.time()
+            self.sira_isteyen[ad] = an
+            taze = [a for a, t in self.sira_isteyen.items() if an - t < 8]      # vazgeçeni sayma
+            if self.sira_sahip is None and min(taze, key=self._oncelik) == ad:
+                self.sira_sahip = ad
+                self.sira_isteyen.pop(ad, None)
+                return True
+            return False
+
+    def _sira_birak(self, ad):
+        """Sırayı bırak"""
+        with self.sira_kilit:
+            self.sira_isteyen.pop(ad, None)
+            if self.sira_sahip == ad:
+                self.sira_sahip = None
+
     def _giris_tek(self, ad):
         """Bir pencerenin giriş zinciri: her turda önce bak, sonra duruma göre davran"""
         elimde = False
@@ -1905,7 +1929,7 @@ class Duzen(threading.Thread):
                         self.cikti.put(("adim", ad, None))
                         return
                     if karar and not elimde and self.ayar["giris_sirayla"]:
-                        elimde = self.sira.acquire(blocking=False)
+                        elimde = self._sira_al(ad)
                         if not elimde:
                             self.cikti.put(("adim", ad, "Sırada bekliyor"))
                             son = time.time() + self.GIRIS       # sıra beklemek süreden saymasın
@@ -1930,8 +1954,7 @@ class Duzen(threading.Thread):
                 self._soyle(f"{ad} oyuna giremedi", "uyari")
         finally:
             self.cikti.put(("adim", ad, None))
-            if elimde:
-                self.sira.release()
+            self._sira_birak(ad)
 
     def _karar(self, g, tiklanabilir, girilebilir, adim):
         """Görüntüye bakıp ne yapılacağına karar ver; tanımadığı ekranda hiçbir şey yapmaz.
