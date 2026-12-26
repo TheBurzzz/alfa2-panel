@@ -28,7 +28,7 @@ import segno
 from numpy.fft import irfft2, rfft2
 from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageTk
 
-SURUM = "4.23"
+SURUM = "4.24"
 UYGULAMA = "Balık Botu Nöbeti"
 NT = os.name == "nt"
 KOK = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
@@ -59,7 +59,7 @@ VARSAYILAN = {
     "uyutma": True,
     "saydam": True,
     "dolphin_oto": True,
-    "oto_giris": True,
+    "oto_adim": 3,
     "adlar": {},
     "sessiz": [],
     "konum": "",
@@ -725,12 +725,13 @@ class DugmeBulucu(SablonBulucu):
     KABA = 4000
     REF = 951                 # şablonun kesildiği oyun genişliği
 
-    def __init__(self, ornek, aralik=(.75, .9, 1.05, 1.25)):
-        self.aralik = aralik
-        super().__init__(ornek)
+    def __init__(self, ornek, aralik=(.75, .9, 1.05, 1.25), degisken=(), esik=.85):
+        self.aralik, self.esik = aralik, esik
+        super().__init__(ornek, degisken)
 
-    def ara(self, g, esik=.85):
+    def ara(self, g, esik=None):
         """(x, y, ölçek, benzerlik) ya da None"""
+        esik = self.esik if esik is None else esik
         tahmin, en = g.size[0] / self.REF, None
         for c in self.aralik:
             r = self.bul(g, esik=0, yakin=tahmin * c)
@@ -758,7 +759,8 @@ def giris_bulucu(ad):
         if ad == "balikbotu":
             _giris_bulucu[ad] = DugmeBulucu(im)
         elif ad == "legal":
-            _giris_bulucu[ad] = DugmeBulucu(im, (.6, .75, .9, 1.05, 1.25, 1.5))
+            # kısayolun yazısı hesaba göre değişir: yalnız çerçeve, elmas, F1 rozeti ve × eşleşir
+            _giris_bulucu[ad] = DugmeBulucu(im, (.6, .75, .9, 1.05, 1.25, 1.5), ((22, 2, 142, 35),), .88)
         else:
             _giris_bulucu[ad] = SablonBulucu(im, KARAKTER_DEGISKEN if ad == "karakter" else ())
     return _giris_bulucu[ad]
@@ -1886,7 +1888,10 @@ class Duzen(threading.Thread):
                     LOG.info("%s: Balık Botu paneli açık, giriş tamam", ad)
                     self._soyle(f"{ad} oyuna girdi", "iyi")
                     return
-                karar = self._karar(g, time.time() - tik >= 10, time.time() - gir >= 15)
+                karar = self._karar(g, time.time() - tik >= 10, time.time() - gir >= 15, self.ayar["oto_adim"])
+                if karar == "dur":
+                    LOG.info("%s: istenen adıma gelindi", ad)
+                    return
                 if karar:
                     with self.eylem:
                         oldu = self._uygula(ad, h, karar)
@@ -1900,16 +1905,17 @@ class Duzen(threading.Thread):
             LOG.warning("%s: giriş tamamlanamadı", ad)
             self._soyle(f"{ad} oyuna giremedi", "uyari")
 
-    def _karar(self, g, tiklanabilir, girilebilir):
-        """Görüntüye bakıp ne yapılacağına karar ver; tanımadığı ekranda hiçbir şey yapmaz"""
+    def _karar(self, g, tiklanabilir, girilebilir, adim):
+        """Görüntüye bakıp ne yapılacağına karar ver; tanımadığı ekranda hiçbir şey yapmaz.
+        'dur' kararı: görülen ekran, kullanıcının istediği adımın ötesinde"""
         if giris_bulucu("sunucu").bul(g, esik=.75):
-            return "sunucu"
+            return "sunucu" if adim >= 2 else "dur"
         if giris_bulucu("karakter").bul(g, esik=.75):
-            return "karakter"
+            return "karakter" if adim >= 2 else "dur"
         if tiklanabilir and self._yer_bul(g, "balikbotu"):
-            return "bot"
+            return "bot" if adim >= 3 else "dur"
         if girilebilir and self._yer_bul(g, "legal"):
-            return "legal"
+            return "legal" if adim >= 1 else "dur"
         return None
 
     def _uygula(self, ad, h, karar):
@@ -2079,7 +2085,7 @@ class Duzen(threading.Thread):
         if len(b["bitti"]) == len(self.HEDEF) or an > b["son"]:
             konan = [ad for ad in self.HEDEF if ad in b["bitti"]]
             self._soyle(f"Yerleştirildi: {dizi(konan)}" if konan else "Pencere açılmadı, beklemeyi bıraktım", "iyi" if konan else "uyari")
-            if konan and self.ayar["oto_giris"]:
+            if konan and self.ayar["oto_adim"]:
                 threading.Thread(target=self._giris, args=(set(konan),), daemon=True, name="giris").start()
             return None
         return b
@@ -2671,8 +2677,9 @@ class Arayuz:
         anahtar("Bilgisayar ya da internet giderse haber ver", "kalp", "25 dakika ses çıkmazsa telefonuna mesaj gelir")
         anahtar("Bot durunca bilgisayarda da ses çal", "ses")
         anahtar("Botlar çalışırken bilgisayar uyumasın", "uyutma")
-        anahtar("Pencereler yerleşince hesaba gir", "oto_giris",
-                "Sayfadaki giriş kısayolunu, sunucu ve karakter seçimini, Balık Botu düğmesini görüp sırayla halleder")
+        secim("Hepsini aç nereye kadar gitsin", "oto_adim",
+              {"Pencereleri açsın": 0, "Hesaba girsin": 1, "Oyuna girsin": 2, "Balık Botu'nu açsın": 3},
+              "Her adımda önce pencereye bakar, tanıdığı ekranı görürse davranır")
         anahtar("Hepsini aç derken Dolphin profillerini de başlat", "dolphin_oto",
                 "Dolphin Anty açıldıktan sonra Alfa 1, 2 ve 3'ü tek tek Start'a basmadan başlatır")
         anahtar("Üstünü kapatan pencereyi saydamlaştır", "saydam",
