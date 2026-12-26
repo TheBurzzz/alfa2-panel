@@ -28,7 +28,7 @@ import segno
 from numpy.fft import irfft2, rfft2
 from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageTk
 
-SURUM = "4.13"
+SURUM = "4.14"
 UYGULAMA = "Balık Botu Nöbeti"
 NT = os.name == "nt"
 KOK = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
@@ -43,7 +43,6 @@ DUZEN_YOLU = os.path.join(PROGRAM, "Alfa2 Duzen", "duzen.json")
 FIREFOX_YOLU = os.path.join(PROGRAM, "Firefox IP", "firefox.exe")
 DOLPHIN_YOLU = r"C:\Program Files\Dolphin Anty\Dolphin Anty.exe"
 DOLPHIN_API = "http://127.0.0.1:3001/v1.0"
-DOLPHIN_PROFIL = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "dolphin_anty", "browser_profiles")
 ANYDESK = r"C:\Users\User\Desktop\Uygulamalar\AnyDesk.exe"
 LOG = logging.getLogger("nobet")
 
@@ -152,16 +151,6 @@ class Guncelleme:
                          cwd=tempfile.gettempdir(), env=ortam)
 
 
-def dolphin_calisiyor(kimlik):
-    """Profil şu an açık mı: run.json'da son başlatma, son durdurmadan yeniyse açıktır"""
-    yol = os.path.join(DOLPHIN_PROFIL, kimlik)
-    if os.path.isdir(os.path.join(yol, "data_dir")):
-        return True
-    z = _json_oku(os.path.join(yol, "run.json")) or {}
-    basladi, durdu = z.get("startedAt"), z.get("stoppedAt")
-    return isinstance(basladi, (int, float)) and not (isinstance(durdu, (int, float)) and durdu >= basladi)
-
-
 def dolphin_hazir(bitis):
     """Dolphin Anty'nin yerel API'si cevap verene kadar bekle"""
     while time.time() < bitis:
@@ -173,12 +162,10 @@ def dolphin_hazir(bitis):
     return False
 
 
-def dolphin_baslat(hedefler):
-    """Kapalı Dolphin profillerini yerel API'den başlat"""
-    kapali = [(ad, k) for ad, k in sorted(hedefler.items(), key=lambda z: dogal(z[0]))
-              if k.isdigit() and not dolphin_calisiyor(k)]
+def dolphin_baslat(kapali):
+    """Verilen (ad, kimlik) profillerini Dolphin'in yerel API'sinden başlat"""
     if not kapali:
-        LOG.info("dolphin: bütün profiller zaten açık")
+        LOG.info("dolphin: bütün profillerin penceresi zaten açık")
         return 0
     if not dolphin_hazir(time.time() + 90):
         LOG.warning("dolphin: yerel API cevap vermedi, profiller elle başlatılmalı")
@@ -1844,7 +1831,10 @@ class Duzen(threading.Thread):
     def _dolphin(self):
         """Profilleri başlat, sonra Dolphin Anty penceresini küçült"""
         try:
-            if not dolphin_baslat(self.HEDEF):
+            acik = {ad for ad, _ in self._hepsi()}
+            kapali = [(ad, k) for ad, k in sorted(self.HEDEF.items(), key=lambda z: dogal(z[0]))
+                      if k.isdigit() and ad not in acik]
+            if not dolphin_baslat(kapali):
                 return
             time.sleep(6)
             for _, h in self._hepsi(True):
