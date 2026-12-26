@@ -282,6 +282,7 @@ fun HesapIci(h: Hesap, d: Durum, an: Double, canli: Boolean, isler: Isler, kapat
 fun AyarEkrani(g: Gorunum, eksik: Eksik, surum: String, guncelleme: String, isler: Isler) {
     val d = g.durum
     var ayril by remember { mutableStateOf(false) }
+    var pcKapat by remember { mutableStateOf(false) }
     var sorPanel by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().background(Dip).statusBarsPadding()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -301,6 +302,7 @@ fun AyarEkrani(g: Gorunum, eksik: Eksik, surum: String, guncelleme: String, isle
             Satir("Pencerelerin yerini kaydet", "Şu an durdukları yer yeni düzen olur") { Dugmecik("Kaydet", acik = g.canli) { isler.komut("kaydet", emptyMap()) } }
             Satir("AnyDesk", "Bilgisayarda AnyDesk'i açar") { Dugmecik("Aç", acik = g.canli) { isler.komut("anydesk", emptyMap()) } }
             Satir("Panel ${d?.surum.orEmpty()}", if (d?.yeniSurum.isNullOrEmpty()) "Yeni sürüm varsa indirip kendini yeniler" else "Yeni sürüm ${d!!.yeniSurum} hazır") { Dugmecik("Güncelle", acik = g.canli) { sorPanel = true } }
+            Satir("Bilgisayarı kapat", "Önce oyunlar kapanır") { Dugmecik("Kapat", tehlike = true, acik = g.canli) { pcKapat = true } }
             Bolum("Telefon")
             Satir("Deneme bildirimi", "Botların durumu fotoğrafıyla gelir") { Dugmecik("Gönder", acik = g.canli) { isler.komut("deneme", emptyMap()) } }
             Satir("Bildirim sesleri", if (eksik.bildirim) "Bildirim izni kapalı" else "Her haber türünün sesi ayrı seçilir") { Dugmecik("Aç", tik = isler.bildirimAyari) }
@@ -311,6 +313,7 @@ fun AyarEkrani(g: Gorunum, eksik: Eksik, surum: String, guncelleme: String, isle
         }
     }
     if (ayril) Soru("Bağ kopsun mu?", "Bu telefona haber gelmez. Yeniden bağlamak için bilgisayardaki kareyi okutman gerekir.", "Ayır", { ayril = false }, isler.ayril)
+    if (pcKapat) Soru("Bilgisayar kapansın mı?", "Oyunlar ve botlar da kapanır. Bilgisayarı telefondan geri açamazsın.", "Bilgisayarı kapat", { pcKapat = false }) { isler.komut("pckapat", emptyMap()) }
     if (sorPanel) Soru("Panel güncellensin mi?", "Yeni sürüm varsa panel yarım dakika kapanıp açılır. Botlar çalışmaya devam eder.", "Güncelle", { sorPanel = false }) { isler.komut("guncelle", emptyMap()) }
 }
 

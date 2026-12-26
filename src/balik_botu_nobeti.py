@@ -57,7 +57,9 @@ VARSAYILAN = {
     "foto": True,
     "kalp": True,
     "ses": False,
-    "uyutma": True,
+    "uyanik": 2,
+    "acilista": True,
+    "ipucu": False,
     "saydam": True,
     "dolphin_oto": True,
     "oto_adim": 4,
@@ -76,7 +78,8 @@ AYARLAR = (
     ("foto", "Habere panelin fotoğrafını ekle", "Yalnızca Balık Botu paneli gönderilir, ekranın geri kalanı değil", None),
     ("kalp", "Bilgisayar ya da internet giderse haber ver", "Botlar çalışırken bağlantı 2 dakika kesilirse telefon uyarır", None),
     ("ses", "Bot durunca bilgisayarda da ses çal", "", None),
-    ("uyutma", "Botlar çalışırken bilgisayar uyumasın", "", None),
+    ("uyanik", "Bilgisayar uyumasın", "Uyuyan bilgisayara telefondan ulaşılamaz. Ekran yine kapanabilir", (("Kapalı", 0), ("Botlar çalışırken", 1), ("Panel açıkken", 2))),
+    ("acilista", "Bilgisayar açılınca kendiliğinden başlasın", "Pencere açılmaz, saatin yanında simge olarak durur", None),
     ("oto_adim", "Hepsini aç nereye kadar gitsin", "Her adımda önce pencereye bakar, tanıdığı ekranı görürse davranır",
      (("Pencereleri açsın", 0), ("Hesaba girsin", 1), ("Oyuna girsin", 2), ("Balık Botu'nu açsın", 3), ("Botu başlatsın", 4))),
     ("giris_sirayla", "Girişleri sırayla yap", "Önce Firefox, sonra Alfa 1, 2, 3. Öndeki yükleme beklerken sıradaki geçer", None),
@@ -157,17 +160,17 @@ class Guncelleme:
         'if exist "%ALFA_EXE%.yedek" copy /y /b "%ALFA_EXE%.yedek" "%ALFA_EXE%" >nul 2>&1',
         ":tamam",
         'del /q "%ALFA_YENI%" "%ALFA_EXE%.yedek" >nul 2>&1',
-        'start "" "%ALFA_EXE%"', 'del "%~f0"', ""))
+        'start "" "%ALFA_EXE%" %ALFA_ARG%', 'del "%~f0"', ""))
 
     @staticmethod
-    def degistir(yeni, exe=None):
+    def degistir(yeni, exe=None, gizli=False):
         """Program kapanır kapanmaz yerine yenisini koyup açan betiği başlat"""
         bat = os.path.join(tempfile.gettempdir(), "alfa2_guncelle.bat")
         with open(bat, "w", encoding="ascii", newline="") as f:
             f.write(Guncelleme.BETIK)
         # Yeni kopya, kapanan programın geçici klasörünü aramasın
         ortam = {a: v for a, v in os.environ.items() if not a.startswith(("_PYI", "_MEI", "TCL_", "TK_"))}
-        ortam.update(ALFA_YENI=yeni, ALFA_EXE=exe or os.path.abspath(sys.executable))
+        ortam.update(ALFA_YENI=yeni, ALFA_EXE=exe or os.path.abspath(sys.executable), ALFA_ARG="--gizli" if gizli else "")
         return subprocess.Popen(["cmd", "/c", bat], creationflags=0x08000000, close_fds=True,
                                 cwd=tempfile.gettempdir(), env=ortam)
 
@@ -235,6 +238,8 @@ class Ayar(dict):
         okunan = _json_oku(AYAR_YOLU)
         if okunan:
             a.update({k: v for k, v in okunan.items() if k in VARSAYILAN and isinstance(v, type(VARSAYILAN[k]))})
+            if okunan.get("uyutma") is False and "uyanik" not in okunan:
+                a["uyanik"] = 0
         if not kopru.kod_gecerli(a["kod"]):
             a["kod"], a["telefon"] = kopru.kod_uret(), ""
         a.kaydet()
@@ -252,6 +257,29 @@ class Ayar(dict):
             os.replace(gecici, AYAR_YOLU)
         except OSError as e:
             LOG.error("ayar yazılamadı: %s", e)
+        acilis_kaydi(self["acilista"])
+
+
+def acilis_kaydi(acik, komut=None, ad="Alfa2 Panel"):
+    """Windows oturumu açılınca program simge olarak başlasın ya da başlamasın"""
+    if not NT or not (komut or getattr(sys, "frozen", False)):
+        return
+    import winreg
+    komut = komut or f'"{os.path.abspath(sys.executable)}" --gizli'
+    try:
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_READ | winreg.KEY_WRITE) as k:
+            try:
+                var = winreg.QueryValueEx(k, ad)[0]
+            except FileNotFoundError:
+                var = None
+            if acik and var != komut:
+                winreg.SetValueEx(k, ad, 0, winreg.REG_SZ, komut)
+                LOG.info("Windows açılışına eklendi")
+            elif not acik and var is not None:
+                winreg.DeleteValue(k, ad)
+                LOG.info("Windows açılışından çıkarıldı")
+    except OSError as e:
+        LOG.warning("Windows açılış kaydı yazılamadı: %s", e)
 
 
 def _json_oku(yol):
@@ -461,6 +489,11 @@ class Ekran:
     def uyutma(self, acik):
         """Bu iş parçacığı sürdükçe bilgisayarın uyumasını engelle ya da serbest bırak"""
         self.k.SetThreadExecutionState(0x80000001 if acik else 0x80000000)
+
+    def ekrani_ac(self):
+        """Uykudaki ekranı aç; kapalı ekranda tarayıcı oyunu çizmeyebilir"""
+        self.u.mouse_event(0x0001, 1, 0, 0, 0)
+        self.u.mouse_event(0x0001, 0xFFFFFFFF, 0, 0, 0)
 
     def dikkat(self, h):
         """Görev çubuğunda yanıp sön"""
@@ -1477,7 +1510,7 @@ class Nobetci(threading.Thread):
 
     def _calisan_ayari(self):
         calisan = [t for t in self.takip.values() if t.durum == "calisiyor"] if self.acik.is_set() else []
-        istek = bool(calisan and self.ayar["uyutma"])
+        istek = self.ayar["uyanik"] == 2 or bool(calisan and self.ayar["uyanik"])
         if istek != self.uyutmuyor:
             self.ekran.uyutma(istek)
             self.uyutmuyor = istek
@@ -2229,6 +2262,10 @@ class Duzen(threading.Thread):
                 istek = None
             try:
                 istek, tek, adim = istek if isinstance(istek, tuple) else (istek, None, None)
+                if istek and -self._girdi_yasi(self.ekran.k.GetTickCount()) > 30_000:
+                    self.ekran.ekrani_ac()
+                    time.sleep(1)
+                    self.kendi_tik = self.ekran.k.GetTickCount()
                 if istek == "yenile":
                     if self._tek_kapat(tek):
                         time.sleep(1 if tek == "Firefox" else 6)      # Dolphin profili kaydetsin
@@ -2276,6 +2313,11 @@ class Duzen(threading.Thread):
                     bekle = None
                     self.cikti.put(("duzen", "Kapatılıyor"))
                     self._hepsini_kapat()
+                elif istek == "pckapat":
+                    self.sefer.iptal.set()
+                    bekle = None
+                    self._hepsini_kapat()
+                    self.cikti.put(("pckapat",))
                 elif istek in ("yerlestir", "kaydet"):
                     {"yerlestir": self._yerlestir, "kaydet": self._kaydet}[istek]()
                 if bekle:
@@ -2295,8 +2337,9 @@ class Arayuz:
     SATIR = (("durum", 62), ("kalan", 101), ("yem", 143), ("tutulan", 185), ("haber", 227))
     SATIR_AD = {"durum": "Durum", "kalan": "Kalan süre", "yem": "Yem", "tutulan": "Tutulan", "haber": "Haber ver"}
 
-    def __init__(self, ayar, ekran):
+    def __init__(self, ayar, ekran, gizli=False):
         self.ayar, self.ekran = ayar, ekran
+        self.tepsi = None
         self.gelen = queue.Queue()
         self.telefon = kopru.Kopru(ayar["kod"], self._komut, lambda: self.gelen.put(("telefon",)))
         self.telefon.telefon = ayar["telefon"]
@@ -2312,6 +2355,8 @@ class Arayuz:
         self.adim = {}
         ctk.set_appearance_mode("dark")
         self.kok = k = ctk.CTk(fg_color=DIP)
+        if gizli and ayar["telefon"]:
+            k.withdraw()              # telefon bağlı değilse pencere açılır ki eşleştirilebilsin
         self.o = o = max(1.0, k.winfo_fpixels("1i") / 96) if NT else 1.0
         k.title(UYGULAMA)
         k.minsize(round(600 * o), round(650 * o))
@@ -2321,7 +2366,7 @@ class Arayuz:
         self.F1 = next((f for f in ("Bahnschrift SemiBold", "Poppins Medium", "Segoe UI Semibold") if f in aile), "Segoe UI")
         self.F2 = next((f for f in ("Segoe UI", "Selawik", "DejaVu Sans") if f in aile), "TkDefaultFont")
         self._kur()
-        k.protocol("WM_DELETE_WINDOW", self._kapat_sor)
+        k.protocol("WM_DELETE_WINDOW", self._simgeye_in)
         k.report_callback_exception = lambda *a: LOG.error("arayüz hatası", exc_info=a)
         self.gecmis = collections.deque(maxlen=50)
         for z in (_json_oku(OLAY_YOLU) or {}).get("olaylar") or []:
@@ -2333,8 +2378,45 @@ class Arayuz:
         for t in (self.telefon, self.bildirici, self.nobetci, self.duzen):
             t.start()
         threading.Thread(target=self._surum_bak, daemon=True, name="surum").start()
+        if NT:
+            threading.Thread(target=self._tepsi_kur, daemon=True, name="tepsi").start()
         k.after(150, self._bak)
         k.after(1000, self._saniye)
+
+    def _tepsi_kur(self):
+        """Saatin yanındaki simge"""
+        try:
+            import pystray
+            ui = lambda f: lambda *_: self.gelen.put(("is", f))
+            self.tepsi_resim = {a: Image.open(veri(d)).convert("RGBA") for a, d in ((False, "simge.ico"), (True, "simge_alarm.ico"))}
+            menu = pystray.Menu(pystray.MenuItem("Aç", ui(self.one_gel), default=True), pystray.Menu.SEPARATOR, pystray.MenuItem("Çıkış", ui(self._kapat_sor)))
+            t = pystray.Icon("alfa2panel", self.tepsi_resim[False], "Alfa2 Panel", menu)
+
+            def hazir(_):
+                for _ in range(60):         # Windows yeni açılırken görev çubuğu henüz hazır olmayabilir
+                    try:
+                        t.visible = True
+                        self.tepsi = t
+                        LOG.info("simge hazır")
+                        return
+                    except Exception:
+                        time.sleep(2)
+            t.run(hazir)
+        except Exception:
+            LOG.exception("simge kurulamadı")
+
+    def _simgeye_in(self):
+        """X: program kapanmaz, saatin yanındaki simgeye iner"""
+        if not self.tepsi:
+            self._kapat_sor()
+            return
+        if self.kok.state() == "normal":
+            self.ayar["konum"] = self.kok.geometry()
+        self.kok.withdraw()
+        if not self.ayar["ipucu"]:
+            self.ayar["ipucu"] = True
+            self.tepsi.notify("Panel burada çalışmaya devam ediyor. Açmak için simgeye tıkla.", "Alfa2 Panel")
+        self.ayar.kaydet()
 
     def _konum(self):
         o, w, h = self.o, round(self.EN * self.o), round(710 * self.o)
@@ -2453,7 +2535,7 @@ class Arayuz:
     def _sutunlar(self, zorla=False):
         """Her pencere için bir sütun kur"""
         o, c, adlar = self.o, self.tuval, [z["ad"] for z in self.ozetler]
-        if not zorla and list(self.sutun) == adlar:
+        if self.genislik < 200 or (not zorla and list(self.sutun) == adlar):
             return
         for s in self.sutun.values():
             for i in s["ogeler"]:
@@ -2562,7 +2644,11 @@ class Arayuz:
         if bool(sorun) != self.sorunlu:
             self.sorunlu = bool(sorun)
             self._simge(self.kok, self.sorunlu)
+            if self.tepsi:
+                self.tepsi.icon = self.tepsi_resim[self.sorunlu]
         self.kok.title(f"{b} – {UYGULAMA}")
+        if self.tepsi and self.tepsi.title != f"Alfa2 Panel: {b}"[:120]:
+            self.tepsi.title = f"Alfa2 Panel: {b}"[:120]
 
     def _bak(self):
         """İş parçacıklarından gelenleri işle"""
@@ -2591,6 +2677,11 @@ class Arayuz:
                 elif m[0] == "hata":
                     self.tuval.itemconfigure(self.baslik, text="Program açılamadı", fill=KOTU)
                     self.tuval.itemconfigure(self.alt, text=m[1])
+                elif m[0] == "pckapat":
+                    self.listeye("Bilgisayar kapatılıyor", "uyari")
+                    # Zorlamadan kapat: kaydedilmemiş iş varsa Windows kullanıcıya sorar
+                    subprocess.Popen(["shutdown", "/s", "/t", "0"], creationflags=0x08000000)
+                    self.kok.after(300, self.kapat)
                 elif m[0] == "is":
                     m[1]()
         except queue.Empty:
@@ -2602,7 +2693,7 @@ class Arayuz:
                 self.bilinen = gorulen
             self._sutunlar()
             self._doldur()
-            if self.kok.state() != "iconic":
+            if self.kok.state() == "normal":
                 self._salla(0)
             self._telefona()
         self.kok.after(150, self._bak)
@@ -2674,6 +2765,9 @@ class Arayuz:
         if ad in ("yerlestir", "kaydet"):
             self.duzen.isler.put(ad)
             return True, "Pencereler yerine konuyor" if ad == "yerlestir" else "Pencerelerin yeri kaydediliyor"
+        if ad == "pckapat":
+            self.duzen.isler.put(ad)
+            return True, "Oyunlar kapanınca bilgisayar da kapanacak"
         if ad == "nobet":
             durak = not k.get("deger")
             ui(lambda: self.durak != durak and self._duraklat())
@@ -3022,7 +3116,7 @@ class Arayuz:
             return
         LOG.info("güncelleme indirildi: %s -> %s", SURUM, y[0])
         yaz("Hazır", "Program kapanıp yeni sürümle açılıyor.")
-        self.gelen.put(("is", lambda: self.kok.after(1500, lambda: (Guncelleme.degistir(dosya), self.kapat("guncelleniyor")))))
+        self.gelen.put(("is", lambda: self.kok.after(1500, lambda: (Guncelleme.degistir(dosya, gizli=self.kok.state() == "withdrawn"), self.kapat("guncelleniyor")))))
 
     def _surum_bak(self):
         """Açılışta sessizce yeni sürüm var mı diye bak"""
@@ -3050,13 +3144,14 @@ class Arayuz:
         if self.durak or not any(z["durum"] == "calisiyor" for z in self.ozetler):
             self.kapat()
             return
+        self.one_gel()
         o = self.o
-        t, g, ac = self._pencere("Nöbeti kapat", 420)
-        self._metin(g, "Nöbet kapansın mı?", 20, YAZI, True).grid(row=0, column=0, sticky="w")
-        self._metin(g, "Kapatırsan bot durduğunda telefonuna haber gelmez. Pencereyi küçültürsen nöbet sürer.", 14, SOLUK, w=368).grid(row=1, column=0, sticky="w", pady=(round(6 * o), round(18 * o)))
+        t, g, ac = self._pencere("Paneli kapat", 420)
+        self._metin(g, "Panel kapansın mı?", 20, YAZI, True).grid(row=0, column=0, sticky="w")
+        self._metin(g, "Kapatırsan telefonuna haber gelmez ve telefondan yönetemezsin. Simgeye inerse çalışmaya devam eder.", 14, SOLUK, w=368).grid(row=1, column=0, sticky="w", pady=(round(6 * o), round(18 * o)))
         s = tk.Frame(g, bg=DIP)
         s.grid(row=2, column=0, sticky="e")
-        self.dugme(s, "Küçült", lambda: (t.destroy(), self.kok.iconify()), 90, True, DIP).pack(side="right")
+        self.dugme(s, "Simgeye in", lambda: (t.destroy(), self._simgeye_in()), 100, True, DIP).pack(side="right")
         self.dugme(s, "Kapat", lambda: (t.destroy(), self.kapat()), 90, zemin=DIP).pack(side="right", padx=round(8 * o))
         ac()
 
@@ -3068,6 +3163,8 @@ class Arayuz:
         self.kok.withdraw()
         self.nobetci.dur.set()
         self.telefon.kapat(neden)
+        if self.tepsi:
+            self.tepsi.stop()
         LOG.info("program kapandı")
         self.kok.destroy()
 
@@ -3115,7 +3212,7 @@ def main():
     LOG.info("program açıldı, sürüm %s", SURUM)
     sys.excepthook = lambda *a: LOG.critical("beklenmeyen hata", exc_info=a)
     threading.excepthook = lambda a: LOG.critical("iş parçacığı hatası", exc_info=(a.exc_type, a.exc_value, a.exc_traceback))
-    a = Arayuz(Ayar.yukle(), Ekran())
+    a = Arayuz(Ayar.yukle(), Ekran(), "--gizli" in sys.argv)
 
     def bekle():
         while tek[0].WaitForSingleObject(tek[1], 0xFFFFFFFF) == 0:

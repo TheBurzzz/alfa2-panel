@@ -1,5 +1,4 @@
 """Telefondan yönetim: panelin telefona verdiği durum, komutlar, tek pencere açma, bot durdurma"""
-import collections
 import json
 import os
 import queue
@@ -72,7 +71,7 @@ class Komut(unittest.TestCase):
     def test_pencere_isleri(self):
         a = panel()
         for k, ek, beklenen in (("ac", {}, "ac"), ("kapat", {}, "kapat"), ("ac", {"hedef": "Alfa 1"}, ("ac", "Alfa 1", None)), ("kapat", {"hedef": "Firefox"}, ("kapat", "Firefox", None)),
-                                ("yenile", {"hedef": "Alfa 2"}, ("yenile", "Alfa 2", None)), ("baslat", {"hedef": "Alfa 2"}, ("ac", "Alfa 2", 4)), ("durdur", {"hedef": "Alfa 3"}, ("durdur", "Alfa 3", None)), ("yerlestir", {}, "yerlestir")):
+                                ("yenile", {"hedef": "Alfa 2"}, ("yenile", "Alfa 2", None)), ("baslat", {"hedef": "Alfa 2"}, ("ac", "Alfa 2", 4)), ("durdur", {"hedef": "Alfa 3"}, ("durdur", "Alfa 3", None)), ("yerlestir", {}, "yerlestir"), ("pckapat", {}, "pckapat")):
             ok, mesaj = self.ver(a, k, **ek)
             self.assertTrue(ok and mesaj, k)
             self.assertEqual(a.duzen.isler.get_nowait(), beklenen)
@@ -148,6 +147,44 @@ class Yonetim(unittest.TestCase):
         self.assertTrue(all(o.bot.values()))
         self.assertEqual({h for h, _ in o.tik}, {3}, dict(o.tik))
         self.assertEqual(d.kapatilan, {3})
+
+
+@unittest.skipUnless(p.NT, "Windows gerekir")
+class Simge(unittest.TestCase):
+    def test_windows_acilisi(self):
+        import winreg
+        bak = lambda: winreg.QueryValueEx(winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run"), "Alfa2 Deneme")[0]
+        p.acilis_kaydi(True, '"C:\\Şamil\\a.exe" --gizli', "Alfa2 Deneme")
+        self.assertEqual(bak(), '"C:\\Şamil\\a.exe" --gizli')
+        p.acilis_kaydi(False, "x", "Alfa2 Deneme")
+        self.assertRaises(FileNotFoundError, bak)
+
+    def test_gercek_pencere(self):
+        """Gizli başlar, haber gelince bozulmaz, açılır, X ile simgeye iner, temiz kapanır"""
+        a = p.Ayar({**json.loads(json.dumps(p.VARSAYILAN)), "kod": p.kopru.kod_uret(), "telefon": "Deneme", "acilista": False, "ipucu": True})
+        a.kaydet = lambda: None
+        hata, adim = [], []
+        w = p.Arayuz(a, p.Ekran(), True)
+        w.kok.report_callback_exception = lambda *x: (hata.append(x), w.kok.destroy())
+        ornek = panel().ozetler
+
+        def yap(n=0):
+            w.gelen.put(("ozet", ornek))
+            if n == 4:
+                adim.append(w.kok.state())
+                w.one_gel()
+            elif n == 8:
+                adim.append((w.kok.state(), len(w.sutun)))
+                w._simgeye_in()
+            elif n == 10:
+                adim.append((w.kok.state(), bool(w.tepsi)))
+                w.kapat()
+                return
+            w.kok.after(700, yap, n + 1)
+        w.kok.after(1500, yap)
+        w.kok.mainloop()
+        self.assertFalse(hata, hata)
+        self.assertEqual(adim, ["withdrawn", ("normal", 4), ("withdrawn", True)])
 
 
 class Haber(unittest.TestCase):

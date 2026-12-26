@@ -36,7 +36,7 @@ jobs:
           print('surum', v)
 
       - name: Paketler
-        run: python -m pip install --upgrade pip pyinstaller customtkinter numpy pillow requests segno paho-mqtt cryptography certifi
+        run: python -m pip install --upgrade pip pyinstaller customtkinter numpy pillow requests segno paho-mqtt cryptography certifi pystray
 
       - name: Testler
         run: |
@@ -55,6 +55,7 @@ jobs:
           --add-data "src/kopru.py;kaynak"
           --add-data "src/simge_yap.py;kaynak"
           --add-data "src/surum.txt;kaynak"
+          --hidden-import pystray._win32
           --exclude-module matplotlib --exclude-module scipy --exclude-module pandas
           --exclude-module IPython --exclude-module numpy.f2py --exclude-module PIL.ImageQt
           --distpath cikti --workpath yapi --specpath .
@@ -66,7 +67,7 @@ jobs:
           import os, subprocess, sys, time
           kayit = r'C:\alfa2-nobetci\nobet.log'
           os.makedirs(os.path.dirname(kayit), exist_ok=True)
-          s = subprocess.Popen([os.path.abspath(r'cikti\Alfa2 Panel.exe')])
+          s = subprocess.Popen([os.path.abspath(r'cikti\Alfa2 Panel.exe'), '--gizli'])
           k = ''
           for _ in range(90):
               time.sleep(1)
@@ -79,7 +80,7 @@ jobs:
           acik = s.poll() is None
           subprocess.run(['taskkill', '/f', '/t', '/pid', str(s.pid)])
           print(k)
-          tamam = acik and 'sürüm ${{ steps.s.outputs.surum }}' in k and 'aktarıcıya bağlandı' in k and 'çalışıyor True, kalan 19400, yem 4549, atış 442' in k
+          tamam = acik and 'sürüm ${{ steps.s.outputs.surum }}' in k and 'aktarıcıya bağlandı' in k and 'simge hazır' in k and 'Windows açılışına eklendi' in k and 'çalışıyor True, kalan 19400, yem 4549, atış 442' in k
           sys.exit(0 if tamam and 'ERROR' not in k and 'CRITICAL' not in k else 1)
 
       - name: Yayınla
