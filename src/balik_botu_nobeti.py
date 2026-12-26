@@ -28,7 +28,7 @@ import segno
 from numpy.fft import irfft2, rfft2
 from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageTk
 
-SURUM = "4.19"
+SURUM = "4.20"
 UYGULAMA = "Balık Botu Nöbeti"
 NT = os.name == "nt"
 KOK = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
@@ -719,6 +719,22 @@ class SablonBulucu(PanelBulucu):
         super().__init__(ornek)
 
 
+class DugmeBulucu(SablonBulucu):
+    """Küçük bir düğmeyi tam çözünürlükte arar; ölçeği pencere genişliğinden tahmin eder"""
+
+    KABA = 4000
+    REF = 951                 # şablonun kesildiği oyun genişliği
+
+    def ara(self, g, esik=.85):
+        """(x, y, ölçek, benzerlik) ya da None"""
+        tahmin, en = g.size[0] / self.REF, None
+        for c in (.75, .9, 1.05, 1.25):
+            r = self.bul(g, esik=0, yakin=tahmin * c)
+            if r and (en is None or r[3] > en[3]):
+                en = r
+        return en if en and en[3] >= esik else None
+
+
 # karakter kutusunda hesaba göre değişen yerler: portre, krallık/lonca, isim, seviye, süre, statlar
 KARAKTER_DEGISKEN = ((18, 12, 76, 50), (88, 12, 170, 45), (46, 59, 155, 71), (40, 80, 155, 93), (75, 100, 155, 114), (30, 122, 155, 210))
 _giris_bulucu = {}
@@ -727,7 +743,8 @@ _giris_bulucu = {}
 def giris_bulucu(ad):
     """Giriş ekranlarını arayan bulucular (ilk istendiğinde kurulur)"""
     if ad not in _giris_bulucu:
-        _giris_bulucu[ad] = SablonBulucu(Image.open(veri(ad + ".png")), KARAKTER_DEGISKEN if ad == "karakter" else ())
+        im = Image.open(veri(ad + ".png"))
+        _giris_bulucu[ad] = DugmeBulucu(im) if ad == "balikbotu" else SablonBulucu(im, KARAKTER_DEGISKEN if ad == "karakter" else ())
     return _giris_bulucu[ad]
 
 
@@ -1668,7 +1685,7 @@ class Duzen(threading.Thread):
 
     HEDEF = {"Firefox": r"firefox ip\firefox.exe", "Alfa 1": "909167158", "Alfa 2": "909167250", "Alfa 3": "909167323"}
     BEKLE = 600
-    GIRIS = 180
+    GIRIS = 240
 
     def __init__(self, ekran, cikti, ayar):
         super().__init__(daemon=True, name="duzen")
@@ -1685,6 +1702,8 @@ class Duzen(threading.Thread):
             (u.PostMessageW, B, [H, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]),
             (u.SetForegroundWindow, B, [H]), (u.GetForegroundWindow, H, []), (u.GetLastActivePopup, H, [H]),
             (u.keybd_event, None, [wintypes.BYTE, wintypes.BYTE, wintypes.DWORD, ctypes.c_size_t]),
+            (u.mouse_event, None, [wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, ctypes.c_size_t]),
+            (u.SetCursorPos, B, [I, I]), (u.GetCursorPos, B, [ctypes.POINTER(wintypes.POINT)]),
             (k.SetDllDirectoryW, B, [wintypes.LPCWSTR]),
             (n.NtQueryInformationProcess, wintypes.LONG, [wintypes.HANDLE, I, ctypes.c_void_p, wintypes.ULONG, ctypes.POINTER(wintypes.ULONG)]),
         ):
@@ -1781,8 +1800,8 @@ class Duzen(threading.Thread):
         """Verilen süre kadar bekle; iptal gelirse erken dön ve False ver"""
         return not self.iptal.wait(sn)
 
-    def _giris_ekrani(self, h):
-        """Pencerede sunucu seçimi mi karakter seçimi mi duruyor"""
+    def _goruntu(self, h):
+        """Pencerenin içerik görüntüsü (üstü kapalı olsa da), yoksa None"""
         e = self.ekran
         if not e.var(h) or e.kucuk(h):
             return None
@@ -1790,10 +1809,41 @@ class Duzen(threading.Thread):
         if kutu[2] < 160 or kutu[3] < 110:
             return None
         im = e.yakala(h, kutu, True)
-        if im is None or im.convert("L").getextrema()[1] < 8:
+        return None if im is None or im.convert("L").getextrema()[1] < 8 else parlak(im)
+
+    def _giris_ekrani(self, h):
+        """Pencerede sunucu seçimi mi karakter seçimi mi duruyor"""
+        g = self._goruntu(h)
+        return next((ad for ad in ("karakter", "sunucu") if g and giris_bulucu(ad).bul(g, esik=.75)), None)
+
+    def _bot_dugmesi(self, h):
+        """Oyundaki Balık Botu düğmesinin içerik alanındaki orta noktası"""
+        g = self._goruntu(h)
+        if g is None:
             return None
-        g = parlak(im)
-        return next((ad for ad in ("karakter", "sunucu") if giris_bulucu(ad).bul(g, esik=.75)), None)
+        b = giris_bulucu("balikbotu")
+        r = b.ara(g)
+        return (r[0] + b.W * r[2] / 2, r[1] + b.H * r[2] / 2) if r else None
+
+    def _tikla(self, h, x, y):
+        """Pencereyi öne alıp içerik alanındaki noktaya tıkla, imleci yerine bırak"""
+        u, kutu = self.ekran.u, self.ekran.kutu(h)
+        eski = wintypes.POINT()
+        u.GetCursorPos(ctypes.byref(eski))
+        u.keybd_event(0xFC, 0, 0, 0)
+        u.keybd_event(0xFC, 0, 2, 0)
+        u.SetForegroundWindow(u.GetLastActivePopup(h) or h)
+        time.sleep(.4)
+        if u.GetAncestor(u.GetForegroundWindow(), 3) != h:
+            return False
+        u.SetCursorPos(int(kutu[0] + x), int(kutu[1] + y))
+        time.sleep(.2)
+        u.mouse_event(0x0002, 0, 0, 0, 0)       # sol tuş bas
+        time.sleep(.06)
+        u.mouse_event(0x0004, 0, 0, 0, 0)       # sol tuş bırak
+        time.sleep(.2)
+        u.SetCursorPos(eski.x, eski.y)
+        return True
 
     def _tus_bas(self, h, vk, sc):
         """Pencereyi öne alıp tek tuş yolla"""
@@ -1825,14 +1875,14 @@ class Duzen(threading.Thread):
         return olan
 
     def _giris(self, adlar):
-        """F1 ile giriş kısayoluna bas; sunucu seçimi ekranı görününce Bağlan'a, ardından Başla'ya bas"""
+        """Giriş zinciri: F1 → sunucu seçiminde Bağlan → karakter seçiminde Başla → oyunda Balık Botu düğmesi"""
         if not self._uyu(5):
             return
         olan = self._tur_bas(adlar, 0x70, 0x3B, "F1")
         if not olan:
             return
         self._soyle(f"Giriş kısayoluna basıldı: {dizi(olan)}")
-        kalan, giren, son = set(olan), [], time.time() + self.GIRIS
+        kalan, giren, son = {ad: "giris" for ad in olan}, [], time.time() + self.GIRIS
         while kalan and time.time() < son:
             if not self._uyu(4):
                 LOG.info("giriş bırakıldı")
@@ -1842,13 +1892,24 @@ class Duzen(threading.Thread):
                 h = p.get(ad)
                 if h is None:
                     continue
-                ekran = self._giris_ekrani(h)
-                if not ekran or not self._tus_bas(h, 0x0D, 0x1C):
+                if kalan[ad] == "giris":
+                    ekran = self._giris_ekrani(h)
+                    if ekran and self._tus_bas(h, 0x0D, 0x1C):
+                        LOG.info("%s: %s seçiminde Enter", ad, ekran)
+                        if ekran == "karakter":
+                            kalan[ad] = "bot"
                     continue
-                LOG.info("%s: %s seçiminde Enter", ad, ekran)
-                if ekran == "karakter":
-                    kalan.discard(ad)
+                if self.panelli.get(h, 0) > time.time() - 15:
                     giren.append(ad)
+                    del kalan[ad]
+                    LOG.info("%s: Balık Botu paneli açıldı", ad)
+                    continue
+                if kalan[ad] != "bot" and time.time() - kalan[ad] < 12:
+                    continue                    # tıkladık, panelin açılmasını bekliyoruz
+                yer = self._bot_dugmesi(h)
+                if yer and self._tikla(h, *yer):
+                    kalan[ad] = time.time()
+                    LOG.info("%s: Balık Botu düğmesine tıklandı", ad)
         if giren:
             self._soyle(f"Oyuna girildi: {dizi(giren)}", "iyi")
         if kalan:
