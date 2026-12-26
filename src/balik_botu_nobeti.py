@@ -28,7 +28,7 @@ import segno
 from numpy.fft import irfft2, rfft2
 from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageTk
 
-SURUM = "4.21"
+SURUM = "4.22"
 UYGULAMA = "Balık Botu Nöbeti"
 NT = os.name == "nt"
 KOK = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
@@ -1872,39 +1872,60 @@ class Duzen(threading.Thread):
         while time.time() < son and not self.iptal.is_set():
             h = self.bul().get(ad)
             g = self._goruntu(h) if h else None
-            if g is None:
-                if not self._uyu(3):
+            if g is not None:
+                if panel_bulucu().bul(g, esik=.58):
+                    LOG.info("%s: Balık Botu paneli açık, giriş tamam", ad)
+                    self._soyle(f"{ad} oyuna girdi", "iyi")
                     return
-                continue
-            if panel_bulucu().bul(g, esik=.58):
-                LOG.info("%s: Balık Botu paneli açık, giriş tamam", ad)
-                self._soyle(f"{ad} oyuna girdi", "iyi")
-                return
-            with self.eylem:
-                if self.iptal.is_set():
-                    return
-                if giris_bulucu("sunucu").bul(g, esik=.75):
-                    if self._tus_bas(h, 0x0D, 0x1C):
-                        LOG.info("%s: sunucu seçimi, Bağlan", ad)
-                elif giris_bulucu("karakter").bul(g, esik=.75):
-                    if self._tus_bas(h, 0x0D, 0x1C):
-                        LOG.info("%s: karakter seçimi, Başla", ad)
-                else:
-                    bekliyor = time.time() - tik < 10        # tıkladık, panel açılsın diye bekliyoruz
-                    yer = None if bekliyor else self._bot_dugmesi(g)
-                    if yer:
-                        if self._tikla(h, *yer):
-                            tik = time.time()
-                            LOG.info("%s: Balık Botu düğmesine tıklandı", ad)
-                    elif not bekliyor and time.time() - f1 >= 20:
-                        if self._tus_bas(h, 0x70, 0x3B):
-                            f1 = time.time()
-                            LOG.info("%s: giriş kısayolu (F1)", ad)
+                karar = self._karar(g, time.time() - tik >= 10, time.time() - f1 >= 20)
+                if karar:
+                    with self.eylem:
+                        oldu = self._uygula(ad, h, karar)
+                    if oldu == "bot":
+                        tik = time.time()
+                    elif oldu == "f1":
+                        f1 = time.time()
             if not self._uyu(3):
                 return
         if not self.iptal.is_set():
             LOG.warning("%s: giriş tamamlanamadı", ad)
             self._soyle(f"{ad} oyuna giremedi", "uyari")
+
+    def _karar(self, g, tiklanabilir, f1_vakti):
+        """Görüntüye bakıp ne yapılacağına karar ver"""
+        if giris_bulucu("sunucu").bul(g, esik=.75):
+            return "sunucu"
+        if giris_bulucu("karakter").bul(g, esik=.75):
+            return "karakter"
+        if not tiklanabilir:
+            return None
+        if self._bot_dugmesi(g):
+            return "bot"
+        return "f1" if f1_vakti else None
+
+    def _uygula(self, ad, h, karar):
+        """Kararı uygula; sıra beklerken ekran değişmiş olabilir diye önce yeniden bak"""
+        if self.iptal.is_set():
+            return None
+        g = self._goruntu(h)
+        if g is None:
+            return None
+        if karar in ("sunucu", "karakter"):
+            if giris_bulucu(karar).bul(g, esik=.75) and self._tus_bas(h, 0x0D, 0x1C):
+                LOG.info("%s: %s seçiminde Enter", ad, karar)
+            return None
+        if karar == "bot":
+            if panel_bulucu().bul(g, esik=.58):
+                return None                     # panel bu arada açılmış, tıklama
+            yer = self._bot_dugmesi(g)
+            if yer and self._tikla(h, *yer):
+                LOG.info("%s: Balık Botu düğmesine tıklandı", ad)
+                return "bot"
+            return None
+        if self._tus_bas(h, 0x70, 0x3B):
+            LOG.info("%s: giriş kısayolu (F1)", ad)
+            return "f1"
+        return None
 
     def _hepsini_kapat(self):
         """Önce oyun pencereleri, hepsi kapanınca Dolphin Anty; hiçbir programı zorla sonlandırmaz"""
