@@ -28,7 +28,7 @@ import segno
 from numpy.fft import irfft2, rfft2
 from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageTk
 
-SURUM = "4.10"
+SURUM = "4.11"
 UYGULAMA = "Balık Botu Nöbeti"
 NT = os.name == "nt"
 KOK = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
@@ -42,6 +42,8 @@ PROGRAM = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
 DUZEN_YOLU = os.path.join(PROGRAM, "Alfa2 Duzen", "duzen.json")
 FIREFOX_YOLU = os.path.join(PROGRAM, "Firefox IP", "firefox.exe")
 DOLPHIN_YOLU = r"C:\Program Files\Dolphin Anty\Dolphin Anty.exe"
+DOLPHIN_API = "http://127.0.0.1:3001/v1.0"
+DOLPHIN_PROFIL = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "dolphin_anty", "browser_profiles")
 ANYDESK = r"C:\Users\User\Desktop\Uygulamalar\AnyDesk.exe"
 LOG = logging.getLogger("nobet")
 
@@ -57,6 +59,7 @@ VARSAYILAN = {
     "ses": False,
     "uyutma": True,
     "saydam": True,
+    "dolphin_oto": True,
     "adlar": {},
     "sessiz": [],
     "konum": "",
@@ -147,6 +150,41 @@ class Guncelleme:
         ortam = {a: v for a, v in os.environ.items() if not a.startswith(("_PYI", "_MEI", "TCL_", "TK_"))}
         subprocess.Popen(["cmd", "/c", bat], creationflags=0x08000000, close_fds=True,
                          cwd=tempfile.gettempdir(), env=ortam)
+
+
+def dolphin_calisiyor(kimlik):
+    """Profil şu an açık mı (Dolphin açılınca klasörüne pid dosyası koyuyor)"""
+    return os.path.exists(os.path.join(DOLPHIN_PROFIL, kimlik, "pid"))
+
+
+def dolphin_hazir(bitis):
+    """Dolphin Anty'nin yerel API'si cevap verene kadar bekle"""
+    while time.time() < bitis:
+        try:
+            requests.get(f"{DOLPHIN_API}/browser_profiles", timeout=4)
+            return True
+        except Exception:
+            time.sleep(2)
+    return False
+
+
+def dolphin_baslat(hedefler):
+    """Kapalı Dolphin profillerini yerel API'den başlat"""
+    kapali = [(ad, k) for ad, k in sorted(hedefler.items(), key=lambda z: dogal(z[0]))
+              if k.isdigit() and not dolphin_calisiyor(k)]
+    if not kapali:
+        LOG.info("dolphin: bütün profiller zaten açık")
+        return
+    if not dolphin_hazir(time.time() + 90):
+        LOG.warning("dolphin: yerel API cevap vermedi, profiller elle başlatılmalı")
+        return
+    for ad, kimlik in kapali:
+        try:
+            c = requests.get(f"{DOLPHIN_API}/browser_profiles/{kimlik}/start", params={"automation": 0}, timeout=180)
+            LOG.info("dolphin %s (%s): %s %s", ad, kimlik, c.status_code, c.text[:160].replace("\n", " "))
+        except Exception as e:
+            LOG.warning("dolphin %s başlatılamadı: %s", ad, e)
+        time.sleep(3)
 
 
 def veri(ad):
@@ -1611,9 +1649,9 @@ class Duzen(threading.Thread):
     HEDEF = {"Firefox": r"firefox ip\firefox.exe", "Alfa 1": "909167158", "Alfa 2": "909167250", "Alfa 3": "909167323"}
     BEKLE = 600
 
-    def __init__(self, ekran, cikti):
+    def __init__(self, ekran, cikti, ayar):
         super().__init__(daemon=True, name="duzen")
-        self.ekran, self.cikti, self.isler = ekran, cikti, queue.Queue()
+        self.ekran, self.cikti, self.ayar, self.isler = ekran, cikti, ayar, queue.Queue()
         self.kimlik, self.kapatilan = {}, set()
         u, k, n = ekran.u, ekran.k, ctypes.WinDLL("ntdll")
         H, B, I = wintypes.HWND, wintypes.BOOL, ctypes.c_int
@@ -1792,6 +1830,8 @@ class Duzen(threading.Thread):
             self._soyle(f"{dizi(yok)} açılamadı", "kotu")
         if len(yok) == 2:
             return None
+        if "Dolphin Anty" not in yok and self.ayar["dolphin_oto"]:
+            threading.Thread(target=dolphin_baslat, args=(self.HEDEF,), daemon=True, name="dolphin").start()
         self._soyle("Pencereler açılıyor, açıldıkça yerine konacak")
         return {"son": time.time() + self.BEKLE, "ilk": {}, "bitti": set()}
 
@@ -1887,7 +1927,7 @@ class Arayuz:
         self.ayar, self.ekran = ayar, ekran
         self.gelen = queue.Queue()
         self.bildirici = Bildirici(ayar, lambda: self.gelen.put(("telefon",)))
-        self.duzen = Duzen(ekran, self.gelen)
+        self.duzen = Duzen(ekran, self.gelen, ayar)
         self.nobetci = Nobetci(ayar, ekran, self.bildirici, self.gelen, self.duzen)
         self.dinleyici = Dinleyici(ayar, lambda: self.nobetci.durum_yolla("Botların şu anki durumu"))
         self.durak, self.ozetler, self.sutun = False, [], {}
@@ -2434,6 +2474,8 @@ class Arayuz:
         anahtar("Bilgisayar ya da internet giderse haber ver", "kalp", "25 dakika ses çıkmazsa telefonuna mesaj gelir")
         anahtar("Bot durunca bilgisayarda da ses çal", "ses")
         anahtar("Botlar çalışırken bilgisayar uyumasın", "uyutma")
+        anahtar("Hepsini aç derken Dolphin profillerini de başlat", "dolphin_oto",
+                "Dolphin Anty açıldıktan sonra Alfa 1, 2 ve 3'ü tek tek Start'a basmadan başlatır")
         anahtar("Üstünü kapatan pencereyi saydamlaştır", "saydam",
                 "Tam ekran video gibi bir pencere oyunun üstünü kapatınca, tarayıcı çizmeyi bırakıp bot görünmez oluyor. "
                 "Üstteki pencere %99,6 opak yapılırsa bu olmuyor; gözle fark edilmez.")
