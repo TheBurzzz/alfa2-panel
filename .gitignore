@@ -1,4 +1,4 @@
 __pycache__/
-yapi/
-cikti/
+/yapi/
+/cikti/
 *.spec

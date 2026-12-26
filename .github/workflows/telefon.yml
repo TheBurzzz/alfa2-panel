@@ -1,0 +1,41 @@
+name: Telefon uygulamasını dene
+
+on:
+  push:
+    paths:
+      - 'telefon/Alfa2-Panel.apk'
+      - 'testler/telefon_deneme.py'
+      - '.github/workflows/telefon.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dene:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install paho-mqtt cryptography pillow certifi
+      - name: Öykünücü hızlandırması
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Uçtan uca dene
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7
+          disable-animations: false
+          script: python testler/telefon_deneme.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: deneme
+          path: /tmp/deneme
