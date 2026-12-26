@@ -28,7 +28,7 @@ import segno
 from numpy.fft import irfft2, rfft2
 from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageTk
 
-SURUM = "4.9"
+SURUM = "4.10"
 UYGULAMA = "Balık Botu Nöbeti"
 NT = os.name == "nt"
 KOK = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
@@ -134,12 +134,14 @@ class Guncelleme:
                 "set N=0\r\n"
                 ":bekle\r\n"
                 'ping -n 2 127.0.0.1 >nul\r\n'
-                f'move /y "{yeni}" "{exe}" >nul 2>&1\r\n'
+                # move değil copy: dosya silinip yeniden oluşmazsa masaüstü simgesi yerinde kalır
+                f'copy /y /b "{yeni}" "{exe}" >nul 2>&1\r\n'
                 "if not errorlevel 1 goto tamam\r\n"
                 "set /a N+=1\r\n"
                 "if %N% lss 30 goto bekle\r\n"
                 "exit /b 1\r\n"
                 ":tamam\r\n"
+                f'del /q "{yeni}" >nul 2>&1\r\n'
                 f'start "" /d "{os.path.dirname(exe)}" "{exe}"\r\n'
                 'del "%~f0"\r\n')
         ortam = {a: v for a, v in os.environ.items() if not a.startswith(("_PYI", "_MEI", "TCL_", "TK_"))}
