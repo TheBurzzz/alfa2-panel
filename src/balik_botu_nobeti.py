@@ -28,7 +28,7 @@ import segno
 from numpy.fft import irfft2, rfft2
 from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageTk
 
-SURUM = "4.29"
+SURUM = "4.30"
 UYGULAMA = "Balık Botu Nöbeti"
 NT = os.name == "nt"
 KOK = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
@@ -59,7 +59,7 @@ VARSAYILAN = {
     "uyutma": True,
     "saydam": True,
     "dolphin_oto": True,
-    "oto_adim": 3,
+    "oto_adim": 4,
     "giris_sirayla": True,
     "adlar": {},
     "sessiz": [],
@@ -1561,6 +1561,8 @@ class Nobetci(threading.Thread):
             if t is None:
                 t = self.takip[ad] = BotTakip(ad, self.ayar, an, self.baslangic + self.SESSIZ)
             o, foto = self.goz.bak(h, time.time(), kilitli)
+            if o.kalan is not None:
+                self.duzen.panel_durum[h] = (bool(o.calisiyor), o.kalan, an)
             if o.ortulu and not kilitli and self.ayar["saydam"]:
                 ortenler.update(self.ekran.ustteki(h, *self.ekran.kutu(h)))
             olaylar += t.isle(o, foto)
@@ -1704,10 +1706,11 @@ class Duzen(threading.Thread):
 
     HEDEF = {"Firefox": r"firefox ip\firefox.exe", "Alfa 1": "909167158", "Alfa 2": "909167250", "Alfa 3": "909167323"}
     BEKLE = 600
+    BASLAT = (363, 253)      # Başlat/Durdur düğmesinin panel içindeki yeri
     GIRIS = 300          # son başarılı adımdan sonra en çok bu kadar bekler
     GIRIS_TOPLAM = 900   # toplam sınır
     ADIM = {"sunucu": "Sunucu seçiminde", "karakter": "Karakter seçiminde", "bot": "Oyunda, panel açılıyor",
-            "legal": "Giriş ekranında", "dur": "Hazır", None: "Oyun yükleniyor"}
+            "legal": "Giriş ekranında", "basla": "Bot başlatılıyor", "dur": "Hazır", None: "Oyun yükleniyor"}
 
     def __init__(self, ekran, cikti, ayar):
         super().__init__(daemon=True, name="duzen")
@@ -1715,6 +1718,7 @@ class Duzen(threading.Thread):
         self.kimlik, self.kapatilan = {}, set()
         self.iptal, self.eylem = threading.Event(), threading.Lock()
         self.sira_kilit, self.sira_sahip, self.sira_isteyen = threading.Lock(), None, {}
+        self.panel_durum = {}                   # pencere -> (bot çalışıyor mu, kalan süre, ne zaman)
         u, k, n = ekran.u, ekran.k, ctypes.WinDLL("ntdll")
         H, B, I = wintypes.HWND, wintypes.BOOL, ctypes.c_int
         for f, don, arg in (
@@ -1918,15 +1922,18 @@ class Duzen(threading.Thread):
                 h = self.bul().get(ad)
                 g = self._goruntu(h) if h else None
                 if g is not None:
-                    if panel_bulucu().bul(g, esik=.58):
-                        LOG.info("%s: Balık Botu paneli açık, giriş tamam", ad)
+                    panel = panel_bulucu().bul(g, esik=.58)
+                    karar = self._karar(g, h, panel, time.time() - tik >= 10, time.time() - gir >= 15, self.ayar["oto_adim"])
+                    if karar in ("dur", "bitti", "suresiz", "calisiyor"):
+                        LOG.info("%s: %s", ad, {"dur": "istenen adıma gelindi", "bitti": "oyuna girdi",
+                                                "calisiyor": "bot zaten çalışıyor", "suresiz": "günlük süre dolmuş"}[karar])
                         self.cikti.put(("adim", ad, None))
-                        self._soyle(f"{ad} oyuna girdi", "iyi")
-                        return
-                    karar = self._karar(g, time.time() - tik >= 10, time.time() - gir >= 15, self.ayar["oto_adim"])
-                    if karar == "dur":
-                        LOG.info("%s: istenen adıma gelindi", ad)
-                        self.cikti.put(("adim", ad, None))
+                        if karar == "bitti":
+                            self._soyle(f"{ad} oyuna girdi", "iyi")
+                        elif karar == "calisiyor":
+                            self._soyle(f"{ad} botu çalışıyor", "iyi")
+                        elif karar == "suresiz":
+                            self._soyle(f"{ad} günlük süresi dolmuş", "uyari")
                         return
                     if karar and not elimde and self.ayar["giris_sirayla"]:
                         elimde = self._sira_al(ad)
@@ -1941,7 +1948,7 @@ class Duzen(threading.Thread):
                             oldu = self._uygula(ad, h, karar)
                         if oldu:
                             son = time.time() + self.GIRIS       # adım atıldı, süre yeniden başlasın
-                            if oldu == "bot":
+                            if oldu in ("bot", "basla"):
                                 tik = time.time()
                             elif oldu == "legal":
                                 gir = time.time()
@@ -1956,9 +1963,20 @@ class Duzen(threading.Thread):
             self.cikti.put(("adim", ad, None))
             self._sira_birak(ad)
 
-    def _karar(self, g, tiklanabilir, girilebilir, adim):
+    def _karar(self, g, h, panel, tiklanabilir, girilebilir, adim):
         """Görüntüye bakıp ne yapılacağına karar ver; tanımadığı ekranda hiçbir şey yapmaz.
         'dur' kararı: görülen ekran, kullanıcının istediği adımın ötesinde"""
+        if panel:
+            if adim < 4:
+                return "bitti"
+            d = self.panel_durum.get(h)
+            if d is None or time.time() - d[2] > 15:
+                return None                     # nöbetçi paneli daha okumadı, bekle
+            if d[0]:
+                return "calisiyor"
+            if not d[1]:
+                return "suresiz"
+            return "basla" if tiklanabilir else None
         if giris_bulucu("sunucu").bul(g, esik=.75):
             return "sunucu" if adim >= 2 else "dur"
         if giris_bulucu("karakter").bul(g, esik=.75):
@@ -1980,6 +1998,16 @@ class Duzen(threading.Thread):
             if giris_bulucu(karar).bul(g, esik=.75) and self._tus_bas(h, 0x0D, 0x1C):
                 LOG.info("%s: %s seçiminde Enter", ad, karar)
                 return karar
+            return None
+        if karar == "basla":
+            p = panel_bulucu().bul(g, esik=.58)
+            d = self.panel_durum.get(h)
+            if not p or not d or d[0] or not d[1]:
+                return None                     # panel kaybolmuş ya da bot bu arada çalışmaya başlamış
+            yer = (p[0] + self.BASLAT[0] * p[2], p[1] + self.BASLAT[1] * p[2])
+            if self._tikla(h, *yer):
+                LOG.info("%s: Balık Botu panelinde Başlat tıklandı", ad)
+                return "basla"
             return None
         if karar == "bot" and panel_bulucu().bul(g, esik=.58):
             return None                         # panel bu arada açılmış, tıklama
@@ -2740,7 +2768,7 @@ class Arayuz:
         anahtar("Bot durunca bilgisayarda da ses çal", "ses")
         anahtar("Botlar çalışırken bilgisayar uyumasın", "uyutma")
         secim("Hepsini aç nereye kadar gitsin", "oto_adim",
-              {"Pencereleri açsın": 0, "Hesaba girsin": 1, "Oyuna girsin": 2, "Balık Botu'nu açsın": 3},
+              {"Pencereleri açsın": 0, "Hesaba girsin": 1, "Oyuna girsin": 2, "Balık Botu'nu açsın": 3, "Botu başlatsın": 4},
               "Her adımda önce pencereye bakar, tanıdığı ekranı görürse davranır")
         anahtar("Girişleri sırayla yap", "giris_sirayla",
                 "Aynı anda tek pencere giriş yapıp oyunu yükler, o bitince sıradaki başlar")
