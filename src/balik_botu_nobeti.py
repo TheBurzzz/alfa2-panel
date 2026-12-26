@@ -28,7 +28,7 @@ import segno
 from numpy.fft import irfft2, rfft2
 from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageTk
 
-SURUM = "4.25"
+SURUM = "4.26"
 UYGULAMA = "Balık Botu Nöbeti"
 NT = os.name == "nt"
 KOK = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
@@ -1703,7 +1703,8 @@ class Duzen(threading.Thread):
 
     HEDEF = {"Firefox": r"firefox ip\firefox.exe", "Alfa 1": "909167158", "Alfa 2": "909167250", "Alfa 3": "909167323"}
     BEKLE = 600
-    GIRIS = 240
+    GIRIS = 300          # son başarılı adımdan sonra en çok bu kadar bekler
+    GIRIS_TOPLAM = 900   # toplam sınır
     ADIM = {"sunucu": "Sunucu seçiminde", "karakter": "Karakter seçiminde", "bot": "Oyunda, panel açılıyor",
             "legal": "Giriş ekranında", "dur": "Hazır", None: "Oyun yükleniyor"}
 
@@ -1883,8 +1884,9 @@ class Duzen(threading.Thread):
 
     def _giris_tek(self, ad):
         """Bir pencerenin giriş zinciri: her turda önce bak, sonra duruma göre davran"""
-        son, tik, gir = time.time() + self.GIRIS, 0.0, 0.0
-        while time.time() < son and not self.iptal.is_set():
+        bas, tik, gir = time.time(), 0.0, 0.0
+        son = bas + self.GIRIS
+        while time.time() < son and time.time() - bas < self.GIRIS_TOPLAM and not self.iptal.is_set():
             h = self.bul().get(ad)
             g = self._goruntu(h) if h else None
             if g is not None:
@@ -1902,10 +1904,12 @@ class Duzen(threading.Thread):
                 if karar:
                     with self.eylem:
                         oldu = self._uygula(ad, h, karar)
-                    if oldu == "bot":
-                        tik = time.time()
-                    elif oldu == "legal":
-                        gir = time.time()
+                    if oldu:
+                        son = time.time() + self.GIRIS       # adım atıldı, süre yeniden başlasın
+                        if oldu == "bot":
+                            tik = time.time()
+                        elif oldu == "legal":
+                            gir = time.time()
             if not self._uyu(3):
                 return
         self.cikti.put(("adim", ad, None))
@@ -1936,6 +1940,7 @@ class Duzen(threading.Thread):
         if karar in ("sunucu", "karakter"):
             if giris_bulucu(karar).bul(g, esik=.75) and self._tus_bas(h, 0x0D, 0x1C):
                 LOG.info("%s: %s seçiminde Enter", ad, karar)
+                return karar
             return None
         if karar == "bot" and panel_bulucu().bul(g, esik=.58):
             return None                         # panel bu arada açılmış, tıklama
