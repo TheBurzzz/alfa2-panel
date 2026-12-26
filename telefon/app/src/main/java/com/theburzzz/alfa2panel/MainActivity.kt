@@ -15,6 +15,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -25,6 +26,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
@@ -79,7 +81,7 @@ class MainActivity : ComponentActivity() {
                     if (g.kod == null) EslesmeEkrani(isler)
                     else if (ayarda) AyarEkrani(g, eksik, BuildConfig.VERSION_NAME, guncelleme, isler)
                     else AnaEkran(g, eksik, yeni?.surum, isler)
-                    SnackbarHost(haberci, Modifier.align(Alignment.BottomCenter).navigationBarsPadding()) { Snackbar(containerColor = Dugme) { Text(it.visuals.message, style = yazi(16)) } }
+                    SnackbarHost(haberci, Modifier.align(Alignment.BottomCenter).navigationBarsPadding()) { Snackbar(Modifier.padding(12.dp), containerColor = Dugme) { Text(it.visuals.message, style = yazi(16)) } }
                 }
                 LaunchedEffect(g.kod) { if (g.kod != null && eksik.bildirim) izinIste() }
             }

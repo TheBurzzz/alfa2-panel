@@ -132,9 +132,9 @@ def main():
     time.sleep(2)
     resim("5-bildirim")
     if not bul("Botu başlat"):
-        y = bul("Alfa 1 durdu")
+        y = bul("Expand")
         if y:
-            kabuk(f"input swipe {y[0]} {y[1]} {y[0]} {y[1] + 500} 400")
+            kabuk(f"input tap {y[0]} {y[1]}")
             time.sleep(1)
     dokun("Botu başlat")
     bekle("bildirimdeki düğme çalıştı", lambda: komut_geldi(k="baslat", hedef="Alfa 1"), 15, .3)

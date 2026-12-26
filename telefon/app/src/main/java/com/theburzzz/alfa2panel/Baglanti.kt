@@ -185,7 +185,7 @@ object Baglanti {
                 _gorunum.update { it.copy(pc = if (j.optString("tur") == "kapandi") Bilgisayar.KAPALI else Bilgisayar.GUNCELLENIYOR) }
                 if (j.optString("tur") == "guncelleniyor" && taze) saatci.schedule({ if (_gorunum.value.pc == Bilgisayar.GUNCELLENIYOR) ara(0) }, 3, TimeUnit.MINUTES)
             }
-            "foto" -> Bildirimler.foto(ctx, j.getLong("no"), ham)
+            "foto" -> saatci.execute { Bildirimler.foto(ctx, j.getLong("no"), ham) }
             "yanit" -> {
                 pcVar()
                 bekleyen.remove(j.optString("id"))?.complete(Yanit(j.optBoolean("ok"), j.optString("mesaj"), ham))

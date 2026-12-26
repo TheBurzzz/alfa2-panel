@@ -44,7 +44,8 @@ object Bildirimler {
         PendingIntent.getActivity(c, 0, Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
 
     private fun goster(c: Context, no: Int, b: NotificationCompat.Builder) {
-        runCatching { NotificationManagerCompat.from(c).notify(no, b.build()) }
+        // Her haber kendi başına dursun: gruplanınca düğmesi ve fotoğrafı gizleniyor
+        runCatching { NotificationManagerCompat.from(c).notify(no, b.setGroup("haber$no").build()) }
     }
 
     /** Bildirim çubuğundaki kalıcı satır: metni yalnız durum değişince değişsin */
@@ -64,7 +65,7 @@ object Bildirimler {
             calisan.mapNotNull { it.yem }.minOrNull()?.let { "en az yem ${binlik(it)}" },
         ).joinToString(", ")
         return NotificationCompat.Builder(c, "canli").setSmallIcon(if (d?.hesaplar?.any { it.sorun } == true) R.drawable.b_durdu else R.drawable.b_samandira)
-            .setContentTitle(baslik).setContentText(alt).setContentIntent(ac(c)).setOngoing(true).setOnlyAlertOnce(true).setShowWhen(false)
+            .setGroup("canli").setContentTitle(baslik).setContentText(alt).setContentIntent(ac(c)).setOngoing(true).setOnlyAlertOnce(true).setShowWhen(false)
             .setColor(0xFF2F7F86.toInt()).setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE).setCategory(NotificationCompat.CATEGORY_STATUS).build()
     }
 
@@ -116,6 +117,7 @@ object Bildirimler {
 
     /** Fotoğraf haberden hemen sonra gelir: bildirim hâlâ duruyorsa sessizce ekle */
     fun foto(c: Context, no: Long, ham: ByteArray) {
+        Thread.sleep(1200)          // bildirim az önce verildi, çubuğa yerleşmesi biraz sürer
         val h = synchronized(sonHaberler) { sonHaberler[no] } ?: return
         if (c.getSystemService(NotificationManager::class.java).activeNotifications.none { it.id == kimlik(no) }) return
         val im = BitmapFactory.decodeByteArray(ham, 0, ham.size) ?: return
