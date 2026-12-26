@@ -28,7 +28,7 @@ import segno
 from numpy.fft import irfft2, rfft2
 from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageTk
 
-SURUM = "4.27"
+SURUM = "4.28"
 UYGULAMA = "Balık Botu Nöbeti"
 NT = os.name == "nt"
 KOK = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
@@ -2709,7 +2709,7 @@ class Arayuz:
             m = self._anahtar(s, lambda: (a.__setitem__(ad, not a[ad]), a.kaydet()), a[ad], DIP)
             m.grid(row=0, column=1, rowspan=2, sticky="e")
 
-        secim("Yem azalınca haber ver", "yem_esik", {"Kapalı": 0, "50 kalınca": 50, "100 kalınca": 100, "200 kalınca": 200, "500 kalınca": 500})
+        secim("Yem azalınca haber ver", "yem_esik", {"Kapalı": 0, "50 kalınca": 50, "100 kalınca": 100, "200 kalınca": 200, "500 kalınca": 500, "600 kalınca": 600, "700 kalınca": 700})
         secim("Günlük süre bitmeden haber ver", "sure_uyari_dk", {"Kapalı": 0, "10 dk önce": 10, "30 dk önce": 30, "60 dk önce": 60})
         secim("Olta atmazsa durmuş say", "takilma_dk", {"3 dk sonra": 3, "4 dk sonra": 4, "6 dk sonra": 6, "10 dk sonra": 10}, "Bot çalışıyor görünüp olta atmadığında")
         anahtar("Habere panelin fotoğrafını ekle", "foto", "Yalnızca Balık Botu paneli gönderilir, ekranın geri kalanı değil")
