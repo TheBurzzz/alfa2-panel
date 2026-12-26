@@ -28,7 +28,7 @@ import segno
 from numpy.fft import irfft2, rfft2
 from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageTk
 
-SURUM = "4.15"
+SURUM = "4.16"
 UYGULAMA = "Balık Botu Nöbeti"
 NT = os.name == "nt"
 KOK = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
@@ -1749,8 +1749,8 @@ class Duzen(threading.Thread):
         while self.ekran.var(h) and time.time() < son:
             time.sleep(.1)
 
-    def _f1_bas(self, h):
-        """Pencereyi öne alıp F1 yolla: sayfadaki giriş kısayoluna basar"""
+    def _tus_bas(self, h, vk, sc):
+        """Pencereyi öne alıp tek tuş yolla"""
         u = self.ekran.u
         u.keybd_event(0xFC, 0, 0, 0)        # boş tuş: Windows pencereyi öne getirmemize izin versin
         u.keybd_event(0xFC, 0, 2, 0)
@@ -1758,25 +1758,33 @@ class Duzen(threading.Thread):
         time.sleep(.4)
         if u.GetAncestor(u.GetForegroundWindow(), 3) != h:
             return False
-        u.keybd_event(0x70, 0x3B, 0, 0)     # F1
-        u.keybd_event(0x70, 0x3B, 2, 0)
+        u.keybd_event(vk, sc, 0, 0)
+        u.keybd_event(vk, sc, 2, 0)
         return True
 
-    def _giris(self, adlar):
-        """Yerleşen pencerelerde sayfadaki giriş kısayoluna (F1) bas"""
-        time.sleep(5)
+    def _tur_bas(self, adlar, vk, sc, etiket):
+        """Verilen pencerelerin hepsine sırayla aynı tuşu yolla"""
         olan = []
         for ad, h in sorted(self.bul().items(), key=lambda z: dogal(z[0])):
             if ad not in adlar:
                 continue
-            if self._f1_bas(h):
+            if self._tus_bas(h, vk, sc):
                 olan.append(ad)
             else:
-                LOG.warning("%s öne gelmedi, F1 gönderilmedi", ad)
+                LOG.warning("%s öne gelmedi, %s gönderilmedi", ad, etiket)
             time.sleep(1.2)
-        LOG.info("giriş kısayolu: %s", dizi(olan) if olan else "hiçbiri")
-        if olan:
-            self._soyle(f"Giriş kısayoluna basıldı: {dizi(olan)}")
+        LOG.info("%s: %s", etiket, dizi(olan) if olan else "hiçbiri")
+        return olan
+
+    def _giris(self, adlar):
+        """Önce sayfadaki giriş kısayoluna (F1), sunucu ekranı gelince Bağlan'a (Enter) bas"""
+        time.sleep(5)
+        olan = self._tur_bas(adlar, 0x70, 0x3B, "F1")
+        if not olan:
+            return
+        self._soyle(f"Giriş kısayoluna basıldı: {dizi(olan)}")
+        time.sleep(9)
+        self._tur_bas(set(olan), 0x0D, 0x1C, "Enter (Bağlan)")
 
     def _hepsini_kapat(self):
         """Önce oyun pencereleri, hepsi kapanınca Dolphin Anty; hiçbir programı zorla sonlandırmaz"""
