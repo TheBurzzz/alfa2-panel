@@ -28,7 +28,7 @@ import segno
 from numpy.fft import irfft2, rfft2
 from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageTk
 
-SURUM = "4.16"
+SURUM = "4.17"
 UYGULAMA = "Balık Botu Nöbeti"
 NT = os.name == "nt"
 KOK = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
@@ -1499,6 +1499,8 @@ class Nobetci(threading.Thread):
             if t is None:
                 t = self.takip[ad] = BotTakip(ad, self.ayar, an, self.baslangic + self.SESSIZ)
             o, foto = self.goz.bak(h, time.time(), kilitli)
+            if o.kalan is not None:
+                self.duzen.panelli[h] = an      # panel okunuyorsa oyun açılmış demektir
             if o.ortulu and not kilitli and self.ayar["saydam"]:
                 ortenler.update(self.ekran.ustteki(h, *self.ekran.kutu(h)))
             olaylar += t.isle(o, foto)
@@ -1642,11 +1644,12 @@ class Duzen(threading.Thread):
 
     HEDEF = {"Firefox": r"firefox ip\firefox.exe", "Alfa 1": "909167158", "Alfa 2": "909167250", "Alfa 3": "909167323"}
     BEKLE = 600
+    GIRIS = 180
 
     def __init__(self, ekran, cikti, ayar):
         super().__init__(daemon=True, name="duzen")
         self.ekran, self.cikti, self.ayar, self.isler = ekran, cikti, ayar, queue.Queue()
-        self.kimlik, self.kapatilan = {}, set()
+        self.kimlik, self.kapatilan, self.panelli = {}, set(), {}
         u, k, n = ekran.u, ekran.k, ctypes.WinDLL("ntdll")
         H, B, I = wintypes.HWND, wintypes.BOOL, ctypes.c_int
         for f, don, arg in (
@@ -1777,14 +1780,31 @@ class Duzen(threading.Thread):
         return olan
 
     def _giris(self, adlar):
-        """Önce sayfadaki giriş kısayoluna (F1), sunucu ekranı gelince Bağlan'a (Enter) bas"""
+        """F1 ile giriş kısayoluna bas, sonra her pencere oyuna girene kadar Enter'ı tekrarla"""
         time.sleep(5)
         olan = self._tur_bas(adlar, 0x70, 0x3B, "F1")
         if not olan:
             return
         self._soyle(f"Giriş kısayoluna basıldı: {dizi(olan)}")
-        time.sleep(9)
-        self._tur_bas(set(olan), 0x0D, 0x1C, "Enter (Bağlan)")
+        kalan, giren, son = set(olan), [], time.time() + self.GIRIS
+        while kalan and time.time() < son:
+            time.sleep(6)
+            p = self.bul()
+            for ad in sorted(kalan, key=dogal):
+                h = p.get(ad)
+                if h is None:
+                    continue
+                if self.panelli.get(h, 0) > time.time() - 15:
+                    kalan.discard(ad)
+                    giren.append(ad)
+                    LOG.info("%s oyuna girdi", ad)
+                    continue
+                self._tus_bas(h, 0x0D, 0x1C)    # Bağlan / Başla
+                time.sleep(1.2)
+        if giren:
+            self._soyle(f"Oyuna girildi: {dizi(giren)}", "iyi")
+        if kalan:
+            self._soyle(f"Oyuna girilemedi: {dizi(sorted(kalan, key=dogal))}", "uyari")
 
     def _hepsini_kapat(self):
         """Önce oyun pencereleri, hepsi kapanınca Dolphin Anty; hiçbir programı zorla sonlandırmaz"""
