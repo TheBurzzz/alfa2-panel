@@ -28,7 +28,7 @@ import segno
 from numpy.fft import irfft2, rfft2
 from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageTk
 
-SURUM = "4.8"
+SURUM = "4.9"
 UYGULAMA = "Balık Botu Nöbeti"
 NT = os.name == "nt"
 KOK = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
@@ -125,6 +125,12 @@ class Guncelleme:
         with open(bat, "w", encoding="ascii", errors="replace") as f:
             f.write(
                 "@echo off\r\n"
+                # Yeni kopya, kapanan programın geçici klasörünü aramasın
+                'set "_PYI_APPLICATION_HOME_DIR="\r\n'
+                'set "_PYI_ARCHIVE_FILE="\r\n'
+                'set "_PYI_PARENT_PROCESS_LEVEL="\r\n'
+                'set "_PYI_SPLASH_IPC="\r\n'
+                'set "_MEIPASS2="\r\n'
                 "set N=0\r\n"
                 ":bekle\r\n"
                 'ping -n 2 127.0.0.1 >nul\r\n'
@@ -134,9 +140,11 @@ class Guncelleme:
                 "if %N% lss 30 goto bekle\r\n"
                 "exit /b 1\r\n"
                 ":tamam\r\n"
-                f'start "" "{exe}"\r\n'
+                f'start "" /d "{os.path.dirname(exe)}" "{exe}"\r\n'
                 'del "%~f0"\r\n')
-        subprocess.Popen(["cmd", "/c", bat], creationflags=0x08000000, close_fds=True)
+        ortam = {a: v for a, v in os.environ.items() if not a.startswith(("_PYI", "_MEI", "TCL_", "TK_"))}
+        subprocess.Popen(["cmd", "/c", bat], creationflags=0x08000000, close_fds=True,
+                         cwd=tempfile.gettempdir(), env=ortam)
 
 
 def veri(ad):
