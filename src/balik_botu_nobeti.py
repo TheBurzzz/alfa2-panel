@@ -1,0 +1,2598 @@
+"""Balık Botu Nöbeti: oyundaki Balık Botu panelini izler, bot durunca telefona haber verir."""
+import collections
+import ctypes
+import io
+import json
+import logging
+import os
+import queue
+import re
+import secrets
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import tkinter as tk
+import tkinter.font as tkfont
+from ctypes import wintypes
+from dataclasses import dataclass, replace
+from logging.handlers import RotatingFileHandler
+
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+
+import customtkinter as ctk
+import numpy as np
+import requests
+import segno
+from numpy.fft import irfft2, rfft2
+from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageTk
+
+SURUM = "4.7"
+UYGULAMA = "Balık Botu Nöbeti"
+NT = os.name == "nt"
+KOK = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+EXE_YERI = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))
+VERI = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/.local/share"), "BalikBotuNobeti")
+AYAR_YOLU = os.path.join(VERI, "ayar.json")
+KAYIT = r"C:\alfa2-nobetci" if os.path.isdir(r"C:\alfa2-nobetci") else VERI
+LOG_YOLU = os.path.join(KAYIT, "nobet.log")
+OLAY_YOLU = os.path.join(KAYIT, "olaylar.json")
+PROGRAM = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "Programs")
+DUZEN_YOLU = os.path.join(PROGRAM, "Alfa2 Duzen", "duzen.json")
+FIREFOX_YOLU = os.path.join(PROGRAM, "Firefox IP", "firefox.exe")
+DOLPHIN_YOLU = r"C:\Program Files\Dolphin Anty\Dolphin Anty.exe"
+ANYDESK = r"C:\Users\User\Desktop\Uygulamalar\AnyDesk.exe"
+LOG = logging.getLogger("nobet")
+
+VARSAYILAN = {
+    "sunucu": "https://ntfy.sh",
+    "kanal": "",
+    "telefon_onay": False,
+    "yem_esik": 100,
+    "sure_uyari_dk": 10,
+    "takilma_dk": 4,
+    "foto": True,
+    "kalp": True,
+    "ses": False,
+    "uyutma": True,
+    "saydam": True,
+    "adlar": {},
+    "sessiz": [],
+    "konum": "",
+    "baslik_anahtari": "alfa",
+    "adres": "",
+    "token": "",
+}
+
+
+DEPO = "TheBurzzz/alfa2-panel"
+
+
+def surum_sayi(m):
+    """'4.6' -> (4, 6)"""
+    return tuple(int(x) for x in re.findall(r"\d+", m)[:3]) or (0,)
+
+
+class Guncelleme:
+    """GitHub'daki son sürümü bulur, indirir, programı kendisiyle değiştirir"""
+
+    ADRES = f"https://api.github.com/repos/{DEPO}/releases/latest"
+
+    @staticmethod
+    def son():
+        """(sürüm, indirme adresi) ya da None"""
+        try:
+            c = requests.get(Guncelleme.ADRES, timeout=20, headers={"Accept": "application/vnd.github+json"})
+            c.raise_for_status()
+            v = c.json()
+            etiket = str(v.get("tag_name") or "").lstrip("vV")
+            for d in v.get("assets") or []:
+                if str(d.get("name") or "").lower().endswith(".exe") and d.get("browser_download_url"):
+                    return etiket, d["browser_download_url"]
+        except Exception as e:
+            LOG.warning("güncelleme bakılamadı: %s", e)
+        return None
+
+    @staticmethod
+    def yeni_var():
+        """Daha yeni sürüm varsa (sürüm, adres)"""
+        s = Guncelleme.son()
+        return s if s and surum_sayi(s[0]) > surum_sayi(SURUM) else None
+
+    @staticmethod
+    def indir(adres, ilerleme=None):
+        """Yeni exe'yi geçici klasöre indir, yolunu döndür"""
+        hedef = os.path.join(tempfile.gettempdir(), "Alfa2Panel.yeni.exe")
+        with requests.get(adres, stream=True, timeout=120) as c:
+            c.raise_for_status()
+            top, n = int(c.headers.get("Content-Length") or 0), 0
+            with open(hedef, "wb") as f:
+                for parca in c.iter_content(1 << 16):
+                    f.write(parca)
+                    n += len(parca)
+                    if ilerleme and top:
+                        ilerleme(n / top)
+        if os.path.getsize(hedef) < 1_000_000:
+            raise OSError("inen dosya çok küçük")
+        return hedef
+
+    @staticmethod
+    def degistir(yeni):
+        """Program kapanır kapanmaz yerine yenisini koyup açan betiği başlat"""
+        exe = os.path.abspath(sys.executable)
+        bat = os.path.join(tempfile.gettempdir(), "alfa2_guncelle.bat")
+        with open(bat, "w", encoding="ascii", errors="replace") as f:
+            f.write(
+                "@echo off\r\n"
+                "set N=0\r\n"
+                ":bekle\r\n"
+                'ping -n 2 127.0.0.1 >nul\r\n'
+                f'move /y "{yeni}" "{exe}" >nul 2>&1\r\n'
+                "if not errorlevel 1 goto tamam\r\n"
+                "set /a N+=1\r\n"
+                "if %N% lss 30 goto bekle\r\n"
+                "exit /b 1\r\n"
+                ":tamam\r\n"
+                f'start "" "{exe}"\r\n'
+                'del "%~f0"\r\n')
+        subprocess.Popen(["cmd", "/c", bat], creationflags=0x08000000, close_fds=True)
+
+
+def veri(ad):
+    """Programla gelen dosyanın yolu"""
+    return os.path.join(KOK, "veri", ad)
+
+
+def log_kur():
+    """Kayıt dosyasını hazırla"""
+    os.makedirs(KAYIT, exist_ok=True)
+    LOG.setLevel(logging.INFO)
+    d = RotatingFileHandler(LOG_YOLU, maxBytes=1_000_000, backupCount=2, encoding="utf-8")
+    d.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    LOG.addHandler(d)
+
+
+class Ayar(dict):
+    """Kalıcı ayarlar"""
+
+    @classmethod
+    def yukle(cls):
+        """Ayar dosyasını oku, yoksa eski sürümden taşı"""
+        a = cls(json.loads(json.dumps(VARSAYILAN)))
+        okunan = _json_oku(AYAR_YOLU)
+        if okunan is None:
+            for yer in (EXE_YERI, os.path.join(os.path.expanduser("~"), "Desktop")):
+                eski = _json_oku(os.path.join(yer, "balik_botu_config.json"))
+                if eski:
+                    a["kanal"] = str(eski.get("ntfy_konusu") or "")
+                    a["adres"] = str(eski.get("adres") or "")
+                    a["token"] = str(eski.get("token") or "")
+                    break
+        else:
+            a.update({k: v for k, v in okunan.items() if k in VARSAYILAN and isinstance(v, type(VARSAYILAN[k]))})
+        yeni = str((_json_oku(os.path.join(KAYIT, "config.json")) or {}).get("ntfy_topic") or "")
+        if yeni and not a["telefon_onay"]:
+            a["kanal"] = yeni
+        if not re.fullmatch(r"[A-Za-z0-9_-]{6,58}", a["kanal"]):
+            a["kanal"] = "balik-" + "".join(secrets.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(12))
+        a.kaydet()
+        return a
+
+    def kaydet(self):
+        """Ayarları güvenli biçimde yaz"""
+        try:
+            os.makedirs(VERI, exist_ok=True)
+            gecici = AYAR_YOLU + ".yeni"
+            with open(gecici, "w", encoding="utf-8") as f:
+                json.dump(self, f, ensure_ascii=False, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(gecici, AYAR_YOLU)
+        except OSError as e:
+            LOG.error("ayar yazılamadı: %s", e)
+
+
+def _json_oku(yol):
+    try:
+        with open(yol, "r", encoding="utf-8-sig") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+class _BaslikBilgi(ctypes.Structure):
+    _fields_ = [
+        ("biSize", wintypes.DWORD), ("biWidth", wintypes.LONG), ("biHeight", wintypes.LONG),
+        ("biPlanes", wintypes.WORD), ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
+        ("biSizeImage", wintypes.DWORD), ("biXPelsPerMeter", wintypes.LONG), ("biYPelsPerMeter", wintypes.LONG),
+        ("biClrUsed", wintypes.DWORD), ("biClrImportant", wintypes.DWORD),
+    ]
+
+
+class _Flas(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.UINT), ("hwnd", wintypes.HWND), ("dwFlags", wintypes.DWORD),
+        ("uCount", wintypes.UINT), ("dwTimeout", wintypes.DWORD),
+    ]
+
+
+class Ekran:
+    """Windows pencereleri: bakmak, bir de üsttekini saydamlaştırmak"""
+
+    SINIFLAR = {"Chrome_WidgetWin_1", "MozillaWindowClass", "ApplicationFrameWindow"}
+    KABUK = {
+        "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "NotifyIconOverflowWindow",
+        "Windows.UI.Core.CoreWindow", "XamlExplorerHostIslandWindow", "TopLevelWindowForOverflowXamlIsland",
+    }
+    BASKA = {
+        "discord.exe", "claude.exe", "spotify.exe", "slack.exe", "whatsapp.exe", "telegram.exe", "code.exe",
+        "teams.exe", "ms-teams.exe", "steamwebhelper.exe", "notion.exe", "obsidian.exe", "kendisi",
+    }
+
+    def __init__(self):
+        self.u = u = ctypes.WinDLL("user32", use_last_error=True)
+        self.g = g = ctypes.WinDLL("gdi32", use_last_error=True)
+        self.k = k = ctypes.WinDLL("kernel32", use_last_error=True)
+        H, B, I, D = wintypes.HWND, wintypes.BOOL, ctypes.c_int, wintypes.HDC
+        self.CB = ctypes.WINFUNCTYPE(B, H, wintypes.LPARAM)
+        for f, don, arg in (
+            (u.EnumWindows, B, [self.CB, wintypes.LPARAM]),
+            (u.IsWindow, B, [H]), (u.IsWindowVisible, B, [H]), (u.IsIconic, B, [H]), (u.IsHungAppWindow, B, [H]),
+            (u.GetWindowTextW, I, [H, wintypes.LPWSTR, I]), (u.GetClassNameW, I, [H, wintypes.LPWSTR, I]),
+            (u.GetWindowThreadProcessId, wintypes.DWORD, [H, ctypes.POINTER(wintypes.DWORD)]),
+            (u.GetClientRect, B, [H, ctypes.POINTER(wintypes.RECT)]),
+            (u.ClientToScreen, B, [H, ctypes.POINTER(wintypes.POINT)]),
+            (u.WindowFromPoint, H, [wintypes.POINT]), (u.GetAncestor, H, [H, wintypes.UINT]),
+            (u.GetDC, D, [H]), (u.ReleaseDC, I, [H, D]), (u.PrintWindow, B, [H, D, wintypes.UINT]),
+            (u.GetWindowLongW, ctypes.c_long, [H, I]), (u.SetWindowLongW, ctypes.c_long, [H, I, ctypes.c_long]),
+            (u.SetLayeredWindowAttributes, B, [H, wintypes.DWORD, wintypes.BYTE, wintypes.DWORD]),
+            (u.GetLayeredWindowAttributes, B, [H, ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(wintypes.BYTE), ctypes.POINTER(wintypes.DWORD)]),
+            (u.FlashWindowEx, B, [ctypes.POINTER(_Flas)]),
+            (u.OpenInputDesktop, wintypes.HANDLE, [wintypes.DWORD, B, wintypes.DWORD]),
+            (u.CloseDesktop, B, [wintypes.HANDLE]),
+            (u.GetUserObjectInformationW, B, [wintypes.HANDLE, I, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]),
+            (g.CreateCompatibleDC, D, [D]), (g.CreateCompatibleBitmap, wintypes.HBITMAP, [D, I, I]),
+            (g.SelectObject, wintypes.HGDIOBJ, [D, wintypes.HGDIOBJ]), (g.DeleteObject, B, [wintypes.HGDIOBJ]),
+            (g.DeleteDC, B, [D]), (g.BitBlt, B, [D, I, I, I, I, D, I, I, wintypes.DWORD]),
+            (g.GetDIBits, I, [D, wintypes.HBITMAP, wintypes.UINT, wintypes.UINT, ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT]),
+            (k.OpenProcess, wintypes.HANDLE, [wintypes.DWORD, B, wintypes.DWORD]),
+            (k.QueryFullProcessImageNameW, B, [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]),
+            (k.CloseHandle, B, [wintypes.HANDLE]), (k.SetThreadExecutionState, wintypes.DWORD, [wintypes.DWORD]),
+        ):
+            f.restype, f.argtypes = don, arg
+
+    def baslik(self, h):
+        """Pencerenin adı"""
+        t = ctypes.create_unicode_buffer(300)
+        self.u.GetWindowTextW(h, t, 300)
+        return t.value
+
+    def sinif(self, h):
+        """Pencerenin sınıf adı"""
+        s = ctypes.create_unicode_buffer(120)
+        self.u.GetClassNameW(h, s, 120)
+        return s.value
+
+    def program(self, h):
+        """Pencereyi açan programın dosya adı"""
+        pid = wintypes.DWORD()
+        self.u.GetWindowThreadProcessId(h, ctypes.byref(pid))
+        if pid.value == os.getpid():
+            return "kendisi"
+        p = self.k.OpenProcess(0x1000, False, pid.value)
+        if not p:
+            return ""
+        try:
+            n = wintypes.DWORD(600)
+            t = ctypes.create_unicode_buffer(600)
+            return os.path.basename(t.value).lower() if self.k.QueryFullProcessImageNameW(p, 0, t, ctypes.byref(n)) else ""
+        finally:
+            self.k.CloseHandle(p)
+
+    def pencereler(self, anahtar):
+        """Adında anahtar geçen tarayıcı pencereleri: [(kimlik, ad)]"""
+        sonuc = []
+
+        def bak(h, _):
+            if self.u.IsWindowVisible(h):
+                b = self.baslik(h)
+                if anahtar in kucult(b):
+                    s = ctypes.create_unicode_buffer(120)
+                    self.u.GetClassNameW(h, s, 120)
+                    if s.value in self.SINIFLAR and self.program(h) not in self.BASKA:
+                        sonuc.append((h, b))
+            return True
+
+        self.u.EnumWindows(self.CB(bak), 0)
+        return sonuc
+
+    def var(self, h):
+        """Pencere hâlâ açık mı"""
+        return bool(self.u.IsWindow(h) and self.u.IsWindowVisible(h))
+
+    def kucuk(self, h):
+        """Pencere simge durumunda mı"""
+        return bool(self.u.IsIconic(h))
+
+    def donuk(self, h):
+        """Windows pencereyi yanıt vermiyor sayıyor mu"""
+        return bool(self.u.IsHungAppWindow(h))
+
+    def kutu(self, h):
+        """İçerik alanının ekrandaki yeri: x, y, genişlik, yükseklik"""
+        r, p = wintypes.RECT(), wintypes.POINT(0, 0)
+        self.u.GetClientRect(h, ctypes.byref(r))
+        self.u.ClientToScreen(h, ctypes.byref(p))
+        return p.x, p.y, r.right, r.bottom
+
+    def gorunen(self, h, x, y, w, yk):
+        """Verilen alanın ne kadarı başka pencereyle örtülmeden görünüyor (0-1)"""
+        var = top = 0
+        for i in range(6):
+            for j in range(5):
+                p = wintypes.POINT(int(x + w * (i + .5) / 6), int(y + yk * (j + .5) / 5))
+                top += 1
+                var += self.u.GetAncestor(self.u.WindowFromPoint(p), 2) == h
+        return var / top
+
+    def ustteki(self, h, x, y, w, yk):
+        """Verilen alanın üstünü kapatan, başka programlara ait pencereler"""
+        bulunan = []
+        for i in range(6):
+            for j in range(5):
+                p = wintypes.POINT(int(x + w * (i + .5) / 6), int(y + yk * (j + .5) / 5))
+                u = self.u.GetAncestor(self.u.WindowFromPoint(p), 2)
+                if u and u != h and u not in bulunan and self.program(u) not in ("", "kendisi") and self.sinif(u) not in self.KABUK:
+                    bulunan.append(u)
+        return bulunan
+
+    def saydam(self, h):
+        """Pencereyi gözle görünmeyecek kadar saydam yap (tarayıcılar tam opak olmayan pencereyi örtme saymaz)"""
+        KATMAN, STIL, ALFA = 0x00080000, -20, 2
+        ex = self.u.GetWindowLongW(h, STIL)
+        if ex & KATMAN:
+            renk, a, bayrak = wintypes.DWORD(), wintypes.BYTE(), wintypes.DWORD()
+            if not self.u.GetLayeredWindowAttributes(h, ctypes.byref(renk), ctypes.byref(a), ctypes.byref(bayrak)):
+                return False                      # kendi çizimini yapıyor, karışma
+            if not bayrak.value & ALFA or a.value < 255:
+                return False                      # zaten saydam ya da renk anahtarı kullanıyor
+        else:
+            self.u.SetWindowLongW(h, STIL, ex | KATMAN)
+        return bool(self.u.SetLayeredWindowAttributes(h, 0, 254, ALFA))
+
+    def yakala(self, h, kutu, pencereden):
+        """Pencerenin görüntüsü (RGB) ya da None"""
+        x, y, w, yk = kutu
+        e = self.u.GetDC(None)
+        d = self.g.CreateCompatibleDC(e)
+        b = self.g.CreateCompatibleBitmap(e, w, yk)
+        try:
+            eski = self.g.SelectObject(d, b)
+            ok = self.u.PrintWindow(h, d, 3) if pencereden else self.g.BitBlt(d, 0, 0, w, yk, e, x, y, 0x00CC0020)
+            self.g.SelectObject(d, eski)
+            if not ok:
+                return None
+            i = _BaslikBilgi(biSize=ctypes.sizeof(_BaslikBilgi), biWidth=w, biHeight=-yk, biPlanes=1, biBitCount=32)
+            t = ctypes.create_string_buffer(w * yk * 4)
+            if self.g.GetDIBits(d, b, 0, yk, t, ctypes.byref(i), 0) != yk:
+                return None
+            return Image.frombuffer("RGB", (w, yk), t, "raw", "BGRX", 0, 1)
+        finally:
+            self.g.DeleteObject(b)
+            self.g.DeleteDC(d)
+            self.u.ReleaseDC(None, e)
+
+    def kilitli(self):
+        """Oturum kilitli ya da ekran koruyucu açık mı"""
+        m = self.u.OpenInputDesktop(0, False, 0x0001)
+        if not m:
+            return True
+        try:
+            t, n = ctypes.create_unicode_buffer(64), wintypes.DWORD()
+            if not self.u.GetUserObjectInformationW(m, 2, t, 128, ctypes.byref(n)):
+                return False
+            return t.value.lower() != "default"
+        finally:
+            self.u.CloseDesktop(m)
+
+    def uyutma(self, acik):
+        """Bu iş parçacığı sürdükçe bilgisayarın uyumasını engelle ya da serbest bırak"""
+        self.k.SetThreadExecutionState(0x80000001 if acik else 0x80000000)
+
+    def dikkat(self, h):
+        """Görev çubuğunda yanıp sön"""
+        self.u.FlashWindowEx(ctypes.byref(_Flas(ctypes.sizeof(_Flas), h, 0x0000000E, 6, 0)))
+
+
+def kucult(m):
+    """Türkçe harfleri bozmadan küçük harfe çevir"""
+    return m.replace("İ", "i").replace("I", "ı").lower().replace("ı", "i")
+
+
+def parlak(im):
+    """En parlak kanala göre gri resim"""
+    r, g, b = im.split()
+    return ImageChops.lighter(ImageChops.lighter(r, g), b)
+
+
+def gri(im):
+    """En parlak kanala göre gri dizi"""
+    return np.asarray(parlak(im), dtype=np.float32)
+
+
+def _birim(h):
+    h = h - h.mean()
+    return h / max(float(np.sqrt((h * h).sum())), 1e-6)
+
+
+def _fft_boy(n):
+    while True:
+        m = n
+        for p in (2, 3, 5):
+            while m % p == 0:
+                m //= p
+        if m == 1:
+            return n
+        n += 1
+
+
+class PanelBulucu:
+    """Balık Botu panelini yeri ve boyu ne olursa olsun bulur"""
+
+    W, H, KABA = 478, 279, 176
+    DEGISKEN = (
+        (404, 29, 473, 45), (261, 51, 467, 74), (361, 73, 466, 95), (259, 121, 467, 145), (150, 58, 242, 152),
+        (21, 63, 32, 74), (21, 98, 32, 109), (21, 134, 32, 145), (21, 198, 32, 209), (21, 222, 32, 233),
+        (21, 247, 32, 258), (259, 147, 467, 240), (257, 239, 469, 269),
+    )
+
+    def __init__(self, ornek):
+        self.ornek = parlak(ornek.convert("RGB"))
+        m = np.full((self.H, self.W), 255, np.uint8)
+        for x0, y0, x1, y1 in self.DEGISKEN:
+            m[y0:y1, x0:x1] = 0
+        self.maske = Image.fromarray(m)
+        self.kaba = {}
+        self.dw, self.dh = self.W // 2, self.H // 2
+        self.dt, self.dtn, self.dm = self._sablon(self.dw, self.dh, .95)
+        self.dn = float(self.dm.sum())
+
+    def _sablon(self, w, h, sinir):
+        t = np.asarray(self.ornek.resize((w, h), Image.BOX), np.float32)
+        m = np.asarray(self.maske.resize((w, h), Image.BOX), np.float32) / 255
+        m = np.where(m > sinir, 1.0, 0.0).astype(np.float32)
+        d = (t - (t * m).sum() / m.sum()) * m
+        return d, float(np.sqrt((d * d).sum())), m
+
+    def skor(self, g, x, y, s):
+        """Panelin verilen yerde olma benzerliği (0-1)"""
+        k = (x, y, x + self.W * s, y + self.H * s)
+        if k[0] < 0 or k[1] < 0 or k[2] > g.width or k[3] > g.height:
+            return 0.0
+        a = np.asarray(g.resize((self.dw, self.dh), Image.BOX if s > .5 else Image.BICUBIC, box=k), np.float32)
+        ort = float((a * self.dm).sum()) / self.dn
+        v = float((a * a * self.dm).sum()) - self.dn * ort * ort
+        return float((a * self.dt).sum() / (np.sqrt(v) * self.dtn)) if v > 1e-3 else 0.0
+
+    def bul(self, g, esik=.55, yakin=None):
+        """(x, y, ölçek, benzerlik) ya da None; yakin verilirse yalnızca o ölçeğin çevresine bakar"""
+        W, H = g.size
+        if W < 160 or H < 110:
+            return None
+        k = min(1.0, self.KABA / H)
+        kw, kh = max(16, round(W * k)), max(16, round(H * k))
+        kx, ky = W / kw, H / kh
+        a = np.asarray(g.resize((kw, kh), Image.BOX), np.float32)
+        a = a - a.mean()
+        if yakin:
+            olcekler = np.array([yakin * 2 / (kx + ky) * o for o in (.97, .985, 1.0, 1.015, 1.03)])
+        else:
+            olcekler = np.geomspace(.22 * kh / self.H, .985 * kh / self.H, 48)
+        fs = (_fft_boy(kh + int(self.H * olcekler[-1]) + 2), _fft_boy(kw + int(min(self.W * olcekler[-1], kw)) + 2))
+        F, F2 = rfft2(a, fs), rfft2(a * a, fs)
+        aday = []
+        for sk in olcekler:
+            w, h = max(8, round(self.W * sk)), max(8, round(self.H * sk))
+            if h > kh or w > kw:
+                continue
+            if (w, h) not in self.kaba:
+                self.kaba[(w, h)] = self._sablon(w, h, .9)
+            d, n, m = self.kaba[(w, h)]
+            tm = np.conj(rfft2(m, fs))
+            yk, xk = kh - h + 1, kw - w + 1
+            c = irfft2(F * np.conj(rfft2(d, fs)), fs)[:yk, :xk]
+            s1 = irfft2(F * tm, fs)[:yk, :xk]
+            s2 = irfft2(F2 * tm, fs)[:yk, :xk]
+            r = c / (np.sqrt(np.maximum(s2 - s1 * s1 / float(m.sum()), 1e-3)) * n)
+            yy, xx = divmod(int(r.argmax()), r.shape[1])
+            aday.append((float(r[yy, xx]), xx * kx, yy * ky, float(sk) * (kx + ky) / 2))
+        en = None
+        for _, x, y, s in sorted(aday, reverse=True)[:4]:
+            r = self._ince(g, x, y, s)
+            if en is None or r[3] > en[3]:
+                en = r
+        return en if en and en[3] >= esik else None
+
+    def _ince(self, g, x, y, s):
+        en = (self.skor(g, x, y, s), x, y, s)
+        cx, cy = self.W / 2, self.H / 2
+        for dp, ds in ((3.0, .03), (1.5, .015), (.8, .008), (.4, .004), (.2, .002)):
+            yon = ((dp, 0, 0), (-dp, 0, 0), (0, dp, 0), (0, -dp, 0), (0, 0, ds), (0, 0, -ds),
+                   (dp, dp, 0), (-dp, -dp, 0), (dp, -dp, 0), (-dp, dp, 0))
+            for _ in range(6):
+                _, x0, y0, s0 = once = en
+                mx, my = x0 + cx * s0, y0 + cy * s0
+                for dx, dy, o in yon:
+                    s1 = s0 * (1 + o)
+                    x1, y1 = mx + dx - cx * s1, my + dy - cy * s1
+                    k = self.skor(g, x1, y1, s1)
+                    if k > en[0]:
+                        en = (k, x1, y1, s1)
+                if en is once:
+                    break
+        return float(en[1]), float(en[2]), float(en[3]), float(en[0])
+
+
+class PanelOkuyucu:
+    """Paneldeki sayıları ve durum yazısını okur"""
+
+    K, KT, HH = 4.0, 4.0 / 1.17, 36
+    EN = {"d": 21.5, ":": 13.7, ".": 10.6}
+    GEN = {"d": 22, ":": 14, ".": 11}
+    ALAN = {
+        "kalan": (366, 78, 461, 91, "sure"), "yem1": (156, 62, 213.6, 75, "yem"), "yem2": (156, 98, 213.6, 111, "yem"),
+        "yem3": (156, 133.5, 213.6, 146.5, "yem"), "atis": (264, 125, 324, 142, "tablo"),
+        "tutulan": (331, 125, 394, 142, "tablo"), "kacan": (400, 125, 463, 142, "tablo"),
+    }
+    KALIP = {
+        "sure": ("d:dd:dd", "dd:dd:dd", "dd:dd", "d:dd"),
+        "yem": ("d", "dd", "ddd", "d.ddd", "dd.ddd", "ddd.ddd"),
+        "tablo": ("d", "dd", "ddd", "dddd", "d.ddd", "dd.ddd"),
+    }
+    ISARET = ((22, 64.5, 31, 73), (22, 99.5, 31, 108), (22, 135.5, 31, 144))
+    YAZI = {"durum": (408, 31, 471, 43.5), "dugme": (318, 247.5, 407, 261)}
+    MESAJ = (279, 56, 464, 70)
+    GUVEN, YAZI_ESIK = {"sure": .58, "yem": .68, "tablo": .68}, {"durum": .80, "dugme": .87}
+
+    def __init__(self, rakam, yazi):
+        s = sorted({k.split("_")[0] for k in rakam})
+        al = lambda i, c: _birim(np.asarray(rakam[f"{i}_{c}"], np.float32)).ravel()
+        self.R = np.stack([al(i, str(d)) for i in s for d in range(10)])
+        self.C = {":": np.stack([al(i, "iki") for i in s]), ".": np.stack([al(i, "nokta") for i in s])}
+        self.Y = {}
+        for ad in self.YAZI:
+            self.Y[ad] = [_birim(np.asarray(yazi[k], np.float32)[4:-4, 4:-4]) for k in sorted(yazi) if k.startswith(ad)]
+
+    def kirp(self, im, p, k, x0, y0, x1, y1):
+        """Panel biriminde verilen alanı sabit boyda kes"""
+        x, y, s = p[:3]
+        return im.resize((round((x1 - x0) * k), round((y1 - y0) * k)), Image.BICUBIC,
+                         box=(x + x0 * s, y + y0 * s, x + x1 * s, y + y1 * s))
+
+    @staticmethod
+    def norm(a):
+        """Arka planı 0, yazıyı 1 yap"""
+        lo, hi = float(np.median(a)), float(a.max())
+        return np.clip((a - lo) / max(18.0, hi - lo), 0, 1)
+
+    def sayi(self, a, tur, ip=None):
+        """Rakamları oku: (metin, güven, yer). Önce bir önceki bakıştaki yeri dener"""
+        a = np.pad(a, 14)
+        xs, ys = np.where(a.max(axis=0) > .35)[0], np.where(a.max(axis=1) > .45)[0]
+        if not len(xs) or not len(ys):
+            return "", 0.0, None
+        x0, x1, cy, en = int(xs[0]), int(xs[-1]) + 1, (ys[0] + ys[-1] + 1) / 2, ("", 0.0, None)
+        if ip and x0 >= ip[1] - sum(self.EN[c] for c in ip[0]) - 3 and x1 <= ip[1] + 4:
+            m, g = self._dizi(a, *ip)
+            if g >= .84:
+                return m, g, ip
+        for kalip in self.KALIP[tur]:
+            gen = sum(self.EN[c] for c in kalip)
+            if not gen - 9 <= x1 - x0 <= gen + 4:
+                continue
+            for xr in range(x1 - 1, x1 + 5):
+                for dy in (-2, -1, 0, 1, 2):
+                    y = int(round(cy - self.HH / 2 + dy))
+                    if 0 <= y <= a.shape[0] - self.HH:
+                        m, g = self._dizi(a, kalip, xr, y)
+                        if g > en[1]:
+                            en = (m, g, (kalip, xr, y))
+        return en
+
+    def _dizi(self, a, kalip, xr, y):
+        """Verilen yerde verilen kalıba göre oku"""
+        x, puan, cik = float(xr), [], []
+        for c in reversed(kalip):
+            x -= self.EN[c]
+            xi = int(round(x))
+            if xi < 0:
+                return "", 0.0
+            h = _birim(a[y:y + self.HH, xi:xi + self.GEN[c]]).ravel()
+            if c == "d":
+                r = (self.R @ h).reshape(-1, 10).max(axis=0)
+                j = int(r.argmax())
+                t, r[j] = float(r[j]), -1
+                puan.append(t if t - r.max() > .03 else t * .5)
+                cik.append(str(j))
+            else:
+                puan.append(float((self.C[c] @ h).max()))
+                cik.append(c)
+        return "".join(reversed(cik)), (sum(puan) / len(puan) + min(puan)) / 2
+
+    def yazi_skoru(self, a, ad, ip=None):
+        """Yazının beklenen kelimeye benzerliği: (benzerlik, yer)"""
+        en = (0.0, None)
+        if ip:
+            n, dy, dx = ip
+            h, w = self.Y[ad][n].shape
+            g = float((_birim(a[dy:dy + h, dx:dx + w]) * self.Y[ad][n]).sum())
+            if g >= self.YAZI_ESIK[ad] + .05:
+                return g, ip
+        for n, t in enumerate(self.Y[ad]):
+            h, w = t.shape
+            for dy in range(a.shape[0] - h + 1):
+                for dx in range(a.shape[1] - w + 1):
+                    g = float((_birim(a[dy:dy + h, dx:dx + w]) * t).sum())
+                    if g > en[0]:
+                        en = (g, (n, dy, dx))
+        return en
+
+
+def sureye(m):
+    """'5:23:20' -> saniye"""
+    t = 0
+    for p in m.split(":"):
+        t = t * 60 + int(p)
+    return t
+
+
+@dataclass
+class Okuma:
+    """Bir pencereye tek bakışın sonucu"""
+    an: float
+    olgu: str
+    calisiyor: bool = None
+    kalan: int = None
+    yem: int = None
+    atis: int = None
+    tutulan: int = None
+    kacan: int = None
+    yazi: str = ""
+    ortulu: bool = False
+    ufak: bool = False
+    kirmizi: bool = False
+
+
+class Goz:
+    """Pencereye bakar, paneli bulur, okur"""
+
+    ENAZ = .58
+
+    def __init__(self, ekran):
+        self.ekran = ekran
+        self.bulucu = PanelBulucu(Image.open(veri("panel.png")))
+        with np.load(veri("rakam.npz")) as r, np.load(veri("yazi.npz")) as y:
+            self.oku = PanelOkuyucu({k: r[k] for k in r}, {k: y[k] for k in y})
+        self.bellek = {}
+        self.tesseract = next((t for t in (
+            r"C:\Program Files\Tesseract-OCR\tesseract.exe",
+            r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe") if os.path.exists(t)), "")
+
+    def yoklama(self):
+        """Okuyucuyu programla gelen örnek panelde dene, sonucu kayda yaz"""
+        im = Image.open(veri("panel.png")).convert("RGB")
+        o = self._oku(im, (0.0, 0.0, 1.0), {"alan": {}}, 0)
+        LOG.info("yoklama: çalışıyor %s, kalan %s, yem %s, atış %s, yazı %r", o.calisiyor, o.kalan, o.yem, o.atis, self._yazi(im, (0.0, 0.0, 1.0), {"alan": {}}))
+
+    def unut(self, h):
+        """Kapanan pencerenin izini sil"""
+        self.bellek.pop(h, None)
+
+    def bak(self, h, an, kilitli=False):
+        """(Okuma, panelin resmi ya da None)"""
+        e = self.ekran
+        if not e.var(h):
+            return Okuma(an, "yok"), None
+        if e.kucuk(h):
+            return Okuma(an, "kucuk"), None
+        k = e.kutu(h)
+        if k[2] < 160 or k[3] < 110:
+            return Okuma(an, "kucuk"), None
+        b = self.bellek.setdefault(h, {"yer": None, "boy": None, "arama": 0.0, "tam": 0.0, "bos": 0, "olcek": None, "alan": {}})
+        if b["boy"] != k[2:]:
+            b.update(yer=None, boy=k[2:], arama=0.0, tam=0.0, bos=0, olcek=None)
+        y = b["yer"]
+        alan = k if y is None else (k[0] + y[0], k[1] + y[1], PanelBulucu.W * y[2], PanelBulucu.H * y[2])
+        gorunen = 0.0 if kilitli else e.gorunen(h, *alan)
+        im = e.yakala(h, k, False) if gorunen > .99 else None
+        if im is None or im.convert("L").getextrema()[1] < 8:
+            im = None if e.donuk(h) else e.yakala(h, k, True)
+        ortulu = gorunen < .01 and (y is None or kilitli or e.gorunen(h, *k) < .01)
+        if im is None or im.convert("L").getextrema()[1] < 8:
+            return Okuma(an, "gizli", ortulu=True), None
+        p = self._yer(im, b, an)
+        if p is None:
+            return Okuma(an, "panelsiz", ortulu=ortulu), None
+        o = self._oku(im, p, b, an)
+        o.ortulu = ortulu
+        w, yk = PanelBulucu.W * p[2], PanelBulucu.H * p[2]
+        return o, im.crop((int(p[0]), int(p[1]), int(p[0] + w) + 1, int(p[1] + yk) + 1))
+
+    def _yer(self, im, b, an):
+        y = b["yer"]
+        if y is not None:
+            x0, y0 = max(0, int(y[0]) - 2), max(0, int(y[1]) - 2)
+            x1, y1 = min(im.width, int(y[0] + PanelBulucu.W * y[2]) + 3), min(im.height, int(y[1] + PanelBulucu.H * y[2]) + 3)
+            g = parlak(im.crop((x0, y0, x1, y1)))
+            if self.bulucu.skor(g, y[0] - x0, y[1] - y0, y[2]) >= .6:
+                return y
+        if an - b["arama"] < 4:
+            return None
+        b["arama"] = an
+        g, yer = parlak(im), None
+        if b["olcek"]:
+            yer = self.bulucu.bul(g, yakin=b["olcek"])
+        if yer is None and an - b["tam"] >= min(20, 4 * b["bos"]):
+            yer = self.bulucu.bul(g)
+            b["tam"], b["bos"] = an, 0 if yer else b["bos"] + 1
+        b["yer"] = yer
+        b["alan"].clear()
+        if yer:
+            b["olcek"] = yer[2]
+        return yer
+
+    def _oku(self, im, p, b, an):
+        ok, sayi = self.oku, {}
+        for ad, (x0, y0, x1, y1, tur) in ok.ALAN.items():
+            a = gri(ok.kirp(im, p, ok.KT if tur == "tablo" else ok.K, x0, y0, x1, y1))
+            iz = a.astype(np.uint8).tobytes()
+            onceki = b["alan"].get(ad)
+            if onceki is None or onceki[0] != iz:
+                m, g, ip = ok.sayi(ok.norm(a), tur, onceki and onceki[2])
+                onceki = b["alan"][ad] = (iz, m if g >= ok.GUVEN[tur] and p[2] >= self.ENAZ else "", ip or (onceki and onceki[2]))
+            sayi[ad] = onceki[1]
+        yazilar = {}
+        for ad, k in ok.YAZI.items():
+            a = gri(ok.kirp(im, p, ok.K, *k))
+            iz = (a // 8).astype(np.uint8).tobytes()
+            onceki = b["alan"].get(ad)
+            if onceki is None or onceki[0] != iz:
+                g, ip = ok.yazi_skoru(ok.norm(a), ad, onceki and onceki[2])
+                onceki = b["alan"][ad] = (iz, g, ip or (onceki and onceki[2]))
+            yazilar[ad] = onceki[1]
+        o = Okuma(an, "okundu", calisiyor=any(g >= ok.YAZI_ESIK[ad] for ad, g in yazilar.items()), ufak=p[2] < self.ENAZ)
+        o.kalan = sureye(sayi["kalan"]) if sayi["kalan"] else None
+        for ad in ("atis", "tutulan", "kacan"):
+            setattr(o, ad, int(sayi[ad].replace(".", "")) if sayi[ad] else None)
+        yem = []
+        for i, k in enumerate(ok.ISARET, 1):
+            if float((gri(ok.kirp(im, p, ok.K, *k)) > 120).mean()) > .06:
+                yem.append(int(sayi[f"yem{i}"].replace(".", "")) if sayi[f"yem{i}"] else None)
+        o.yem = sum(yem) if yem and None not in yem else None
+        if not o.calisiyor:
+            o.yazi = self._yazi(im, p, b)
+            o.kirmizi = self._kirmizi(im, p)
+        return o
+
+    def _kirmizi(self, im, p):
+        """Kalan süre kırmızı mı yazılmış (oyun süre bitince kırmızıya çeviriyor)"""
+        a = np.asarray(self.oku.kirp(im, p, 4.0, *self.oku.ALAN["kalan"][:4]), np.float32)
+        t = a.max(axis=2)
+        y = a[t > max(60.0, .55 * float(t.max()))]
+        return len(y) > 40 and float(y[:, 0].mean()) > 1.7 * float(y[:, 1].mean())
+
+    def _yazi(self, im, p, b):
+        """Bot dururken panelde yazan açıklama"""
+        if not self.tesseract:
+            return ""
+        a = gri(self.oku.kirp(im, p, 5.0, *self.oku.MESAJ))
+        iz = (a // 24).astype(np.uint8).tobytes()
+        onceki = b["alan"].get("mesaj")
+        if onceki is None or onceki[0] != iz:
+            r = Image.fromarray((255 * (1 - self.oku.norm(a))).astype(np.uint8))
+            t = Image.new("L", (r.width + 40, r.height + 40), 255)
+            t.paste(r, (20, 20))
+            s = io.BytesIO()
+            t.save(s, "PNG")
+            onceki = b["alan"]["mesaj"] = (iz, self._tesseract(s.getvalue()))
+        return onceki[1]
+
+    def _tesseract(self, png):
+        try:
+            r = subprocess.run(
+                [self.tesseract, "stdin", "stdout", "-l", "tur", "--psm", "7", "--tessdata-dir", os.path.join(KOK, "veri"),
+                 "-c", "tessedit_create_tsv=1"],
+                input=png, capture_output=True, timeout=10, creationflags=0x08004000 if NT else 0)
+            kel = []
+            for s in r.stdout.decode("utf-8", "replace").splitlines()[1:]:
+                p = s.split("\t")
+                if len(p) == 12 and p[11].strip() and float(p[10]) >= 0:
+                    kel.append((float(p[10]), p[11].strip()))
+            metin = " ".join(k for _, k in kel)
+            iyi = kel and sum(g for g, _ in kel) / len(kel) >= 70 and len(re.sub(r"[^A-Za-zÇĞİÖŞÜçğıöşü]", "", metin)) >= 4
+            return metin if iyi else ""
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            LOG.warning("yazı okunamadı: %s", e)
+            return ""
+
+
+SORUN = {"durdu", "yem_bitti", "takildi", "dondu", "panelsiz", "okunamiyor", "ufak", "kapandi", "kucuk"}
+ONAY = {
+    "calisiyor": (3, 2), "durdu": (8, 3), "yem_bitti": (8, 3), "sure_doldu": (8, 3), "takildi": (0, 1), "dondu": (0, 1),
+    "gizli": (6, 2), "panelsiz": (90, 2), "okunamiyor": (90, 2), "ufak": (60, 2), "kapandi": (6, 2), "kucuk": (20, 2),
+}
+DURUM_YAZI = {
+    "araniyor": "Bakılıyor", "kapali": "Bot kapalı", "calisiyor": "Çalışıyor", "durdu": "Durdu", "yem_bitti": "Yem bitti",
+    "sure_doldu": "Süre doldu", "takildi": "Olta atmıyor", "dondu": "Sayfa dondu", "gizli": "Üstü kapalı",
+    "panelsiz": "Panel yok", "okunamiyor": "Okunamıyor", "ufak": "Pencere ufak", "kapandi": "Pencere kapandı", "kucuk": "Küçültülmüş",
+}
+
+
+@dataclass
+class Olay:
+    """Telefona ya da listeye gidecek haber"""
+    tur: str
+    ad: str
+    an: float
+    durum: str = ""
+    baslangic: float = 0.0
+    yazi: str = ""
+    kalan: int = None
+    yem: int = None
+    dakika: int = 0
+    foto: object = None
+
+
+class BotTakip:
+    """Tek bir botun durumunu izler, haber gerektiğinde Olay üretir"""
+
+    HATIRLAT, AYNI = (600, 1800), 600
+    BOSLUK, DONMA, ORTULU, BAYAT = 20, 60, 300, 40
+
+    def __init__(self, ad, ayar, an, sessiz_bitis):
+        self.ad, self.ayar, self.sessiz_bitis = ad, ayar, sessiz_bitis
+        self.durum, self.durum_an = "araniyor", an
+        self.aday, self.aday_an, self.aday_no = None, an, 0
+        self.son = None
+        self.son_an = an
+        self.kalan = self.yem = self.atis = self.tutulan = self.kacan = self.sayac = None
+        self.kalan_an = an
+        self.yazi = ""
+        self.bekleyen, self.gorulme = {}, {}
+        self.ilerleme_an = self.sayac_an = an
+        self.calisti = False
+        self.alarm_an = 0.0
+        self.son_alarm = {}
+        self.hatirlatma = 0
+        self.gizli_haber = self.yem_haber = self.sure_haber = self.basta_haber = False
+        self.yem_izi = collections.deque(maxlen=240)
+        self.foto = None
+
+    def _kesin(self, ad, v):
+        """Sayıyı ancak üst üste iki kez aynı okununca kabul et"""
+        if v is None:
+            return False
+        if v == getattr(self, ad):
+            self.bekleyen.pop(ad, None)
+            return False
+        if self.bekleyen.get(ad) != v:
+            self.bekleyen[ad] = v
+            return False
+        self.bekleyen.pop(ad)
+        setattr(self, ad, v)
+        return True
+
+    def isle(self, o, foto=None):
+        """Yeni bakışı değerlendir, çıkan olayları döndür"""
+        an, olay = o.an, []
+        if an - self.son_an > self.BOSLUK or self.son is None:
+            self.ilerleme_an = self.sayac_an = an
+            self.aday = None
+        self.son, self.son_an = o, an
+        if foto is not None:
+            self.foto = foto
+        aday = self._degerlendir(o, an)
+        if aday != self.aday:
+            self.aday, self.aday_an, self.aday_no = aday, an, 0
+        self.aday_no += 1
+        if aday and aday != self.durum:
+            sure, sayi = ONAY[aday]
+            if an - self.aday_an >= sure and self.aday_no >= sayi:
+                olay += self._gec(aday, an)
+        return olay + self._haberler(an)
+
+    def _degerlendir(self, o, an):
+        if o.olgu == "yok":
+            return "kapandi"
+        if o.olgu == "kucuk":
+            return "kucuk"
+        if o.olgu == "gizli":
+            return "gizli"
+        if o.olgu == "panelsiz":
+            self.ilerleme_an = self.sayac_an = an
+            return "gizli" if o.ortulu else "panelsiz"
+        if o.ufak:
+            self.ilerleme_an = self.sayac_an = an
+            return "ufak"
+        if o.kalan is None:
+            self.sayac_an = an
+        else:
+            if o.kalan != self.sayac:
+                self.sayac, self.sayac_an = o.kalan, an
+            beklenen = None if self.kalan is None else self.kalan - (an - self.kalan_an)
+            if beklenen is None or abs(o.kalan - beklenen) <= 6 or self._kalan_yeni(o.kalan, an):
+                self.kalan, self.kalan_an = o.kalan, an
+        ilerledi = [self._kesin(k, getattr(o, k)) for k in ("yem", "atis", "tutulan", "kacan")]
+        for k in ("kalan", "yem", "atis", "tutulan", "kacan"):
+            if getattr(o, k) is not None:
+                self.gorulme[k] = an
+            elif getattr(self, k) is not None and an - self.gorulme.get(k, 0) > self.BAYAT:
+                setattr(self, k, None)
+        if ilerledi[0]:
+            self.yem_izi.append((an, self.yem))
+        if any(ilerledi) or (o.atis is None and o.yem is None and o.tutulan is None):
+            self.ilerleme_an = an
+        if not o.calisiyor:
+            self.ilerleme_an = an
+            if o.yazi and not kucult(o.yazi).startswith("bot durdu"):
+                self.yazi = o.yazi
+            if o.kirmizi or (self.kalan is not None and self.kalan <= 90):
+                self.kalan, self.kalan_an = min(self.kalan or 0, 90) if not o.kirmizi else 0, an
+                return "sure_doldu"
+            if o.kalan is None and o.yem is None and o.atis is None:
+                return "okunamiyor"
+            return "yem_bitti" if self.yem == 0 else "durdu"
+        self.yazi = ""
+        if self.kalan is not None and self.kalan <= 3:
+            return "sure_doldu"
+        if an - self.sayac_an >= self.DONMA:
+            return "gizli" if o.ortulu else "dondu"
+        if an - self.ilerleme_an >= max(2, self.ayar["takilma_dk"]) * 60:
+            return "yem_bitti" if self.yem == 0 else "takildi"
+        return "calisiyor"
+
+    def _kalan_yeni(self, v, an):
+        """Sayaç beklenmedik yere atladıysa üç tutarlı okuma iste"""
+        b = self.bekleyen.get("kalan")
+        if b and abs(v - (b[0] - (an - b[1]))) <= 6:
+            if b[2] >= 2:
+                self.bekleyen.pop("kalan")
+                return True
+            self.bekleyen["kalan"] = (v, an, b[2] + 1)
+        else:
+            self.bekleyen["kalan"] = (v, an, 1)
+        return False
+
+    def _gec(self, yeni, an):
+        onceki, self.durum = self.durum, yeni
+        onceki_an, self.durum_an = self.durum_an, self.aday_an
+        if yeni == "takildi":
+            self.durum_an = self.ilerleme_an
+        elif yeni == "dondu":
+            self.durum_an = self.sayac_an
+        LOG.info("%s: %s -> %s | kalan %s yem %s atış %s %s", self.ad, onceki, yeni, self.kalan, self.yem, self.atis, self.yazi)
+        olay = []
+        if yeni == "calisiyor":
+            if self.alarm_an:
+                olay.append(self._olay("iyi", an, dakika=max(1, round((an - onceki_an) / 60)) if onceki in SORUN else 0))
+            self.calisti = True
+            self.alarm_an, self.hatirlatma, self.gizli_haber = 0.0, 0, False
+        elif yeni == "sure_doldu" and self.calisti:
+            olay.append(self._olay("sure_doldu", an))
+            self.alarm_an, self.hatirlatma, self.calisti = 0.0, 0, False
+        return olay
+
+    def _haberler(self, an):
+        olay = []
+        if self.durum in SORUN and self.calisti and an >= self.sessiz_bitis:
+            if not self.alarm_an:
+                if an - self.son_alarm.get(self.durum, 0) >= self.AYNI:
+                    self.alarm_an = self.son_alarm[self.durum] = an
+                    olay.append(self._olay("alarm", an))
+            elif self.durum != "kapandi" and self.hatirlatma < len(self.HATIRLAT) and an - self.alarm_an >= self.HATIRLAT[self.hatirlatma]:
+                self.hatirlatma += 1
+                olay.append(self._olay("hatirlatma", an, dakika=round((an - self.durum_an) / 60)))
+        if self.calisti or self.durum == "sure_doldu":
+            self.basta_haber = True
+        elif self.durum in ("durdu", "yem_bitti") and not self.basta_haber and an >= self.sessiz_bitis:
+            self.basta_haber = True
+            olay.append(self._olay("basta", an))
+        if self.durum == "gizli" and self.calisti and not self.gizli_haber and not self.alarm_an and an - self.durum_an >= self.ORTULU:
+            self.gizli_haber = True
+            olay.append(self._olay("gizli", an, dakika=round((an - self.durum_an) / 60)))
+        if self.durum == "calisiyor" and an >= self.sessiz_bitis:
+            esik, uyari = self.ayar["yem_esik"], self.ayar["sure_uyari_dk"] * 60
+            if self.yem is not None and esik:
+                if self.yem <= esik and not self.yem_haber:
+                    self.yem_haber = True
+                    olay.append(self._olay("yem_az", an))
+                elif self.yem > esik * 1.2:
+                    self.yem_haber = False
+            if self.kalan is not None and uyari:
+                if self.kalan <= uyari and not self.sure_haber:
+                    self.sure_haber = True
+                    olay.append(self._olay("sure_az", an, dakika=max(1, round(self.kalan / 60))))
+                elif self.kalan > uyari + 600:
+                    self.sure_haber = False
+        return olay
+
+    def _olay(self, tur, an, dakika=0):
+        return Olay(tur, self.ad, an, self.durum, self.durum_an, self.yazi, self.kalan, self.yem, dakika, self.foto)
+
+    @property
+    def gorunen_durum(self):
+        """Ekranda gösterilecek durum"""
+        return "kapali" if self.durum in ("durdu", "yem_bitti") and not self.calisti else self.durum
+
+    def yem_bitis(self, an):
+        """Yemin tahmini biteceği an, tahmin edilemiyorsa None"""
+        iz = [t for t in self.yem_izi if an - t[0] <= 3600]
+        dusus = sum(a[1] - b[1] for a, b in zip(iz, iz[1:]) if b[1] - a[1] <= 5)
+        if len(iz) < 6 or iz[-1][0] - iz[0][0] < 300 or dusus < 3 or not self.yem:
+            return None
+        return an + self.yem * (iz[-1][0] - iz[0][0]) / dusus
+
+    def ozet(self, an):
+        """Ekran için kopya"""
+        return {
+            "ad": self.ad, "durum": self.gorunen_durum, "durum_an": self.durum_an, "kalan": self.kalan, "yem": self.yem,
+            "atis": self.atis, "tutulan": self.tutulan, "yazi": self.yazi, "yem_bitis": self.yem_bitis(an),
+            "calisti": self.calisti, "bakildi": self.son_an,
+        }
+
+
+def dizi(adlar):
+    """'Alfa 1, Alfa 2 ve Firefox'"""
+    a = list(adlar)
+    return a[0] if len(a) == 1 else ", ".join(a[:-1]) + " ve " + a[-1]
+
+
+def saat(an):
+    """Saat ve dakika"""
+    return time.strftime("%H:%M", time.localtime(an))
+
+
+def sure_yaz(sn):
+    """'5 sa 22 dk'"""
+    d = int(sn) // 60
+    return f"{d // 60} sa {d % 60} dk" if d >= 60 else f"{d} dk" if d else f"{int(sn)} sn"
+
+
+def binlik(n):
+    """4543 -> 4.543"""
+    return f"{n:,}".replace(",", ".")
+
+
+ANLATIM = {
+    "durdu": "Bot durdu.", "yem_bitti": "Yem bitti, bot durdu.",
+    "takildi": "Çalışıyor görünüyor ama {dk} dakikadır olta atmıyor.",
+    "dondu": "Sayaç ilerlemiyor. Sayfa donmuş ya da bağlantı kopmuş olabilir.",
+    "panelsiz": "Balık Botu paneli görünmüyor. Oyundan düşmüş olabilirsin.",
+    "okunamiyor": "Panelin üstü oyunda başka bir şeyle kapanmış, okunamıyor.",
+    "ufak": "Pencere çok ufak kaldı, yazılar okunamıyor. Biraz büyütmek gerekiyor.",
+    "kapandi": "Oyun penceresi kapandı.",
+    "kucuk": "Pencere küçültülmüş. Oyun ekranda kalmazsa bot durabilir.",
+    "gizli": "Pencerenin üstü kapalı, bot görünmüyor.",
+}
+KISA = {
+    "durdu": "durdu", "yem_bitti": "yemi bitti", "takildi": "olta atmıyor", "dondu": "dondu", "panelsiz": "paneli görünmüyor",
+    "okunamiyor": "okunamıyor", "ufak": "çok ufak", "kapandi": "kapandı", "kucuk": "küçültülmüş",
+    "gizli": "üstü kapalı",
+}
+
+
+def alarm_basligi(durum, ad):
+    """Tek pencerelik alarmın başlığı"""
+    return {
+        "durdu": f"{ad} durdu", "yem_bitti": f"{ad}: yem bitti", "takildi": f"{ad} takıldı", "dondu": f"{ad} dondu",
+        "panelsiz": f"{ad}: panel görünmüyor", "okunamiyor": f"{ad} okunamıyor", "ufak": f"{ad} okunamıyor", "kapandi": f"{ad} kapandı",
+        "kucuk": f"{ad} küçültülmüş", "gizli": f"{ad} görünmüyor",
+    }[durum]
+
+
+def haber_yaz(olaylar):
+    """Aynı türden olayları tek bildirime çevir: (başlık, metin, öncelik, etiket)"""
+    olaylar = sorted(olaylar, key=lambda o: dogal(o.ad))
+    tur, tek, n = olaylar[0].tur, olaylar[0], len(olaylar)
+    adlar = dizi(o.ad for o in olaylar)
+    if tur in ("alarm", "hatirlatma"):
+        ek = lambda o: " ".join(x for x in (
+            f"Oyundaki yazı: “{o.yazi}”" if o.yazi else "",
+            f"Yem {binlik(o.yem)}." if o.yem else "", f"Kalan süre {sure_yaz(o.kalan)}." if o.kalan else "") if x)
+        if n == 1:
+            dk = max(1, round((tek.an - tek.baslangic) / 60))
+            if tur == "hatirlatma":
+                return f"{tek.ad} hâlâ çalışmıyor", f"{dk} dakikadır bekliyor. {ANLATIM[tek.durum].format(dk=dk)}", 4, "warning"
+            return alarm_basligi(tek.durum, tek.ad), f"Saat {saat(tek.baslangic)}. {ANLATIM[tek.durum].format(dk=dk)} {ek(tek)}".strip(), 4, "rotating_light"
+        satir = "\n".join(f"{o.ad}: {KISA[o.durum]} ({saat(o.baslangic)})" for o in olaylar)
+        return (f"{n} bot hâlâ çalışmıyor" if tur == "hatirlatma" else f"{n} bot durdu"), satir, 4, "warning" if tur == "hatirlatma" else "rotating_light"
+    if tur == "basta":
+        return f"{adlar} çalışmıyor", f"Saat {saat(tek.an)}. Nöbet başladığında bot zaten durmuştu.", 3, "zzz"
+    if tur == "iyi":
+        return f"{adlar} yeniden çalışıyor", f"{tek.dakika} dakika durmuştu." if n == 1 and tek.dakika else "Balık tutmaya devam ediyor.", 2, "white_check_mark"
+    if tur == "sure_doldu":
+        return "Günlük süre doldu", f"{adlar} bugünkü süresini bitirdi. Süre gece yarısı yenilenir.", 2, "hourglass"
+    if tur == "sure_az":
+        return "Günlük süre bitiyor", f"{adlar}: yaklaşık {max(o.dakika for o in olaylar)} dakika kaldı.", 2, "hourglass_flowing_sand"
+    if tur == "yem_az":
+        return "Yem azaldı", "\n".join(f"{o.ad}: {binlik(o.yem)} yem kaldı." for o in olaylar), 3, "fish"
+    return f"{adlar} görünmüyor", f"{tek.dakika} dakikadır pencerenin üstü kapalı, bota bakılamıyor.", 3, "see_no_evil"
+
+
+def olay_satiri(olaylar):
+    """Listede gösterilecek kısa cümle: (metin, renk adı)"""
+    o = olaylar[0]
+    if len(olaylar) > 1:
+        o = replace(o, ad=dizi(sorted((x.ad for x in olaylar), key=dogal)))
+    if o.tur == "alarm":
+        return alarm_basligi(o.durum, o.ad) + (f": “{o.yazi}”" if o.yazi else ""), "kotu"
+    if o.tur == "hatirlatma":
+        return f"{o.ad} {o.dakika} dakikadır çalışmıyor, yeniden haber verildi", "kotu"
+    return {
+        "basta": (f"{o.ad} zaten durmuş, bot kapalı", "uyari"),
+        "iyi": (f"{o.ad} yeniden çalışıyor", "iyi"), "sure_doldu": (f"{o.ad}: günlük süre doldu", "uyari"),
+        "sure_az": (f"{o.ad}: sürenin bitmesine {o.dakika} dakika var", "uyari"),
+        "yem_az": (f"{o.ad}: {binlik(o.yem or 0)} yem kaldı", "uyari"),
+        "gizli": (f"{o.ad}: {o.dakika} dakikadır üstü kapalı", "uyari"),
+    }[o.tur]
+
+
+def foto_birlestir(resimler):
+    """[(ad, panel resmi)] -> adlarıyla yan yana JPEG"""
+    r = [(a, i) for a, i in resimler if i is not None][:6]
+    if not r:
+        return None
+    w = 760 if len(r) == 1 else 620
+    yk, ust, sutun = round(w * PanelBulucu.H / PanelBulucu.W), 34, 1 if len(r) == 1 else 2
+    satir = (len(r) + sutun - 1) // sutun
+    t = Image.new("RGB", (sutun * (w + 10) + 10, satir * (yk + ust + 10) + 10), "#0C252D")
+    c = ImageDraw.Draw(t)
+    try:
+        f = ImageFont.truetype("segoeuib.ttf" if NT else "DejaVuSans-Bold.ttf", 20)
+    except OSError:
+        f = ImageFont.load_default()
+    for n, (ad, im) in enumerate(r):
+        x, y = 10 + (n % sutun) * (w + 10), 10 + (n // sutun) * (yk + ust + 10)
+        c.text((x + 2, y + 3), ad, font=f, fill="#EAF0F0")
+        t.paste(im.resize((w, yk), Image.LANCZOS), (x, y + ust))
+    s = io.BytesIO()
+    t.save(s, "JPEG", quality=86)
+    return s.getvalue()
+
+
+class Bildirici(threading.Thread):
+    """Haberleri birleştirip telefona yollar, giden gitmeyeni izler"""
+
+    KALP_ARA, KALP_GECIKME, KALP_ILK, HAK_PAYI = 600, "25m", 30, 50
+    BEKLE = {"alarm": 6, "hatirlatma": 6, "iyi": 8, "gizli": 10}
+
+    def __init__(self, ayar, bildir):
+        super().__init__(daemon=True, name="bildirici")
+        self.ayar, self.bildir = ayar, bildir
+        self.kilit = threading.Lock()
+        self.gelen, self.kuyruk = [], collections.deque()
+        self.dur = threading.Event()
+        self.kalp_an, self.kalp_kurulu, self.kalp_metin, self.kalp_bas = 0.0, False, None, 0.0
+        self.hak, self.hak_an = None, 0.0
+        self.bekle_an, self.deneme_no = 0.0, 0
+        self.hata, self.son_giden = "", 0.0
+        self.oturum = requests.Session()
+
+    def ekle(self, olay):
+        """Olayı sıraya koy; yakın zamandakilerle birleşir"""
+        with self.kilit:
+            self.gelen.append((time.time() + self.BEKLE.get(olay.tur, 25), olay))
+
+    def yolla(self, baslik, metin, oncelik=3, etiket="fish", foto=None, sonuc=None):
+        """Hazır bir mesajı sıraya koy"""
+        with self.kilit:
+            self.kuyruk.append({"b": baslik, "m": metin, "o": oncelik, "e": etiket, "f": foto, "an": time.time(), "s": sonuc})
+
+    def kalp(self, metin):
+        """Bilgisayar susarsa telefona gidecek mesajı güncelle; None ise iptal"""
+        if metin and not self.kalp_metin:
+            self.kalp_bas = time.time()
+        self.kalp_metin = metin
+
+    def run(self):
+        """Ana döngü"""
+        while not self.dur.wait(.4):
+            try:
+                self._birlestir()
+                self._kuyruk()
+                self._kalp()
+            except Exception:
+                LOG.exception("bildirici hatası")
+                time.sleep(2)
+
+    def kapat(self):
+        """Çıkarken bekleyen uyarıyı iptal et"""
+        self.dur.set()
+        if self.kalp_kurulu:
+            self._kalp_sil()
+
+    def _birlestir(self):
+        an, grup = time.time(), collections.OrderedDict()
+        with self.kilit:
+            hazir = {o.tur for z, o in self.gelen if z <= an}
+            for z, o in self.gelen:
+                if o.tur in hazir:
+                    grup.setdefault(o.tur, []).append(o)
+            self.gelen = [t for t in self.gelen if t[1].tur not in hazir]
+        for tur, olaylar in grup.items():
+            b, m, o, e = haber_yaz(olaylar)
+            f = foto_birlestir([(x.ad, x.foto) for x in olaylar if x.durum not in ("panelsiz", "kapandi", "kucuk", "gizli")]) if self.ayar["foto"] and tur in ("alarm", "hatirlatma", "yem_az") else None
+            self._adrese(tur, b, m)
+            self.yolla(b, m, o, e, f)
+
+    def _kuyruk(self):
+        if not self.kuyruk or time.time() < self.bekle_an:
+            return
+        m = self.kuyruk[0]
+        yas = time.time() - m["an"]
+        if yas > 6 * 3600:
+            self.kuyruk.popleft()
+            return
+        metin = m["m"] if yas < 120 else f"{m['m']}\n(Bu haber {saat(m['an'])} saatinden kaldı, internet yeni geldi.)"
+        ok, sebep = self._gonder(m["b"], metin, m["o"], m["e"], m["f"])
+        if ok:
+            self.kuyruk.popleft()
+            self.deneme_no, self.bekle_an, self.hata, self.son_giden = 0, 0.0, "", time.time()
+            LOG.info("telefona gitti: %s | %s", m["b"], m["m"].replace("\n", " / "))
+        else:
+            self.deneme_no += 1
+            self.hata = sebep
+            self.bekle_an = time.time() + (900 if sebep == "hak" else min(60, 5 * self.deneme_no))
+            LOG.warning("telefona gidemedi (%s): %s", sebep, m["b"])
+            if m["s"] or sebep == "gecersiz":
+                self.kuyruk.popleft()
+        if m["s"]:
+            m["s"](ok, sebep)
+        self.bildir()
+
+    def _gonder(self, baslik, metin, oncelik, etiket, foto=None):
+        s, k = self.ayar["sunucu"].rstrip("/"), self.ayar["kanal"]
+        dugme = [{"action": "http", "label": "Şimdi bak", "url": f"{s}/{k}-bak", "method": "POST", "body": "bak"}]
+        try:
+            if foto:
+                r = self.oturum.put(f"{s}/{k}", params={
+                    "title": baslik, "message": metin, "priority": oncelik, "tags": etiket, "filename": "botlar.jpg",
+                    "actions": json.dumps(dugme, ensure_ascii=False)}, data=foto, timeout=(8, 25))
+                self._hak_oku(r)
+                if r.ok:
+                    return True, ""
+                LOG.warning("fotoğraf gidemedi: %s %s", r.status_code, r.text[:160])
+                if "42908" in r.text:
+                    return False, "hak"
+            r = self.oturum.post(s + "/", json={
+                "topic": k, "title": baslik, "message": metin, "priority": oncelik, "tags": [etiket], "actions": dugme}, timeout=(8, 15))
+            self._hak_oku(r)
+            if r.ok:
+                return True, ""
+            LOG.warning("sunucu yanıtı %s: %s", r.status_code, r.text[:160])
+            return False, "hak" if "42908" in r.text else "gecersiz" if r.status_code in (400, 401, 403, 404) else "sunucu"
+        except requests.RequestException as e:
+            LOG.warning("bağlantı hatası: %s", type(e).__name__)
+            return False, "internet"
+
+    def _hak_oku(self, r):
+        m = re.search(r'"messages";r=(\d+)', r.headers.get("Ratelimit", ""))
+        if m:
+            self.hak, self.hak_an = int(m[1]), time.time()
+
+    def _kalp(self):
+        an, istek = time.time(), self.kalp_metin if self.ayar["kalp"] else None
+        if istek and self.hak is not None and self.hak < self.HAK_PAYI and an - self.hak_an < 6 * 3600:
+            istek = None
+        if istek and an - self.kalp_an >= self.KALP_ARA and an - self.kalp_bas >= self.KALP_ILK:
+            self.kalp_an = an
+            s, k = self.ayar["sunucu"].rstrip("/"), self.ayar["kanal"]
+            try:
+                r = self.oturum.post(s + "/", json={
+                    "topic": k, "title": "Bilgisayardan haber kesildi", "message": istek, "priority": 4, "tags": ["electric_plug"],
+                    "delay": self.KALP_GECIKME, "sequence_id": "nobet"}, timeout=(8, 15))
+                self._hak_oku(r)
+                self.kalp_kurulu = self.kalp_kurulu or r.ok
+                if not r.ok:
+                    LOG.warning("bilgisayar uyarısı kurulamadı: %s", r.status_code)
+            except requests.RequestException as e:
+                LOG.warning("bilgisayar uyarısı yenilenemedi: %s", type(e).__name__)
+        elif not istek and self.kalp_kurulu and an - self.kalp_an >= 20:
+            self.kalp_an = an
+            self._kalp_sil()
+
+    def _kalp_sil(self):
+        try:
+            r = self.oturum.delete(f"{self.ayar['sunucu'].rstrip('/')}/{self.ayar['kanal']}/nobet", timeout=(4, 6))
+            if r.ok:
+                self.kalp_kurulu, self.kalp_an = False, 0.0
+        except requests.RequestException:
+            pass
+
+    def _adrese(self, tur, baslik, metin):
+        """İsteğe bağlı kendi adresine de yolla"""
+        if self.ayar["adres"]:
+            try:
+                self.oturum.post(f"{self.ayar['adres'].rstrip('/')}/hb", params={"t": self.ayar["token"]},
+                                 json={"durum": "alarm" if tur in ("alarm", "hatirlatma") else "ok", "mesaj": f"{baslik}: {metin}"}, timeout=5)
+            except requests.RequestException as e:
+                LOG.warning("adrese gidemedi: %s", type(e).__name__)
+
+
+class Dinleyici(threading.Thread):
+    """Telefondaki 'Şimdi bak' düğmesini dinler"""
+
+    def __init__(self, ayar, istek):
+        super().__init__(daemon=True, name="dinleyici")
+        self.ayar, self.istek = ayar, istek
+        self.son = 0.0
+
+    def run(self):
+        """Bağlantı koptukça yeniden bağlan"""
+        bekle = 3
+        while True:
+            try:
+                kanal = self.ayar["kanal"]
+                with requests.get(f"{self.ayar['sunucu'].rstrip('/')}/{kanal}-bak/json", stream=True, timeout=(10, 100),
+                                  headers={"Accept-Encoding": "identity"}) as r:
+                    r.raise_for_status()
+                    bekle = 3
+                    for s in r.iter_lines(chunk_size=1):
+                        if self.ayar["kanal"] != kanal:
+                            break
+                        if s and json.loads(s).get("event") == "message" and time.time() - self.son > 5:
+                            self.son = time.time()
+                            self.istek()
+            except Exception as e:
+                LOG.info("telefon dinleme yeniden bağlanıyor: %s", type(e).__name__)
+            time.sleep(bekle)
+            bekle = min(60, bekle * 2)
+
+
+TARAYICI = (("firefox", "Firefox"), ("google chrome", "Chrome"), ("edge", "Edge"), ("opera", "Opera"), ("brave", "Brave"), ("yandex", "Yandex"), ("vivaldi", "Vivaldi"))
+
+
+def pencere_adi(baslik):
+    """Pencere başlığından kısa ad çıkar"""
+    k = kucult(baslik)
+    parca = re.split(r"\s[—–-]\s", k)
+    if len(parca) > 1:
+        for iz, ad in TARAYICI:
+            if iz in parca[-1]:
+                return ad
+    return re.sub(r"\s+", " ", baslik).strip()[:20] or "Pencere"
+
+
+class Nobetci(threading.Thread):
+    """Pencereleri dolaşır, olayları dağıtır"""
+
+    ARA, SESSIZ = 2.0, 120
+
+    def __init__(self, ayar, ekran, bildirici, cikti, duzen):
+        super().__init__(daemon=True, name="nobetci")
+        self.ayar, self.ekran, self.bildirici, self.cikti, self.duzen = ayar, ekran, bildirici, cikti, duzen
+        self.goz = None
+        self.hesap = str((_json_oku(os.path.join(KAYIT, "hedefler.json")) or {}).get("ad") or "")[:18]
+        self.takip, self.ad_ver = collections.OrderedDict(), {}
+        self.acik = threading.Event()
+        self.acik.set()
+        self.dur = threading.Event()
+        self.uyutmuyor = False
+        self.baslangic = time.time()
+        self.istekler = queue.Queue()
+
+    def run(self):
+        """Ana döngü"""
+        try:
+            self.goz = Goz(self.ekran)
+            self.goz.yoklama()
+        except Exception:
+            LOG.exception("okuyucu kurulamadı")
+            self.cikti.put(("hata", "Program dosyaları eksik, yeniden indirmek gerekiyor."))
+            return
+        while not self.dur.is_set():
+            t = time.time()
+            try:
+                if self.acik.is_set():
+                    self._tur(t)
+                    self.cikti.put(("ozet", [k.ozet(t) for k in self.takip.values()]))
+                self._calisan_ayari()
+                self._istekler()
+            except Exception:
+                LOG.exception("tur hatası")
+            self.dur.wait(max(.2, self.ARA - (time.time() - t)))
+        if self.uyutmuyor:
+            self.ekran.uyutma(False)
+
+    def duraklat(self, durakla):
+        """Nöbeti durdur ya da yeniden başlat"""
+        if durakla:
+            self.acik.clear()
+        else:
+            self.istekler.put(self._bastan)
+            self.acik.set()
+
+    def _bastan(self):
+        self.takip.clear()
+        self.baslangic = time.time()
+
+    def kaldir(self, ad):
+        """Kapanan pencereyi listeden çıkar"""
+        self.istekler.put(lambda: self.takip.pop(ad, None))
+
+    def _tur(self, an):
+        anahtar = kucult(self.ayar["baslik_anahtari"]) or "alfa"
+        for h, b in self.ekran.pencereler(anahtar):
+            if h not in self.ad_ver:
+                kok, ad, n = pencere_adi(b), None, 1
+                kim = self.duzen.hedef_adi(h)
+                if kim == "Firefox":
+                    kok = self.hesap if self.hesap and kok not in self.ayar["adlar"] else kok
+                elif kim:
+                    kok = kim
+                while ad is None or any(self.ad_ver.get(x) == ad and self.ekran.var(x) for x in self.ad_ver):
+                    ad, n = kok if n == 1 else f"{kok} {n}", n + 1
+                self.ad_ver[h] = ad
+                LOG.info("pencere bulundu: %s (%s)", ad, b)
+        kilitli = self.ekran.kilitli()
+        canli = {}
+        for h, ad in list(self.ad_ver.items()):
+            if self.ekran.var(h):
+                canli[ad] = h
+            else:
+                self.goz.unut(h)
+                if h in self.duzen.kapatilan:
+                    self.duzen.kapatilan.discard(h)
+                    self.ad_ver.pop(h)
+                    if ad not in canli:
+                        self.takip.pop(ad, None)
+                    continue
+                if ad not in canli and ad not in self.takip:
+                    self.ad_ver.pop(h)
+        olaylar, ortenler = [], set()
+        for ad, h in canli.items():
+            t = self.takip.get(ad)
+            if t is None:
+                t = self.takip[ad] = BotTakip(ad, self.ayar, an, self.baslangic + self.SESSIZ)
+            o, foto = self.goz.bak(h, time.time(), kilitli)
+            if o.ortulu and not kilitli and self.ayar["saydam"]:
+                ortenler.update(self.ekran.ustteki(h, *self.ekran.kutu(h)))
+            olaylar += t.isle(o, foto)
+        for u in ortenler - set(canli.values()):
+            if self.ekran.saydam(u):
+                LOG.info("üstteki pencere saydamlaştırıldı: %r", self.ekran.baslik(u))
+        for ad, t in list(self.takip.items()):
+            if ad not in canli:
+                if not t.calisti and not t.alarm_an and t.durum != "sure_doldu":
+                    self.takip.pop(ad)
+                else:
+                    olaylar += t.isle(Okuma(time.time(), "yok"))
+        self._yay(olaylar)
+        self.takip = collections.OrderedDict(sorted(self.takip.items(), key=lambda k: dogal(k[0])))
+
+    def _yay(self, olaylar):
+        grup = collections.OrderedDict()
+        for o in olaylar:
+            sessiz = o.ad in self.ayar["sessiz"]
+            o.ad = self.ayar["adlar"].get(o.ad) or o.ad
+            ayri = o.ad if o.tur in ("yem_az", "hatirlatma") or o.yazi else ""
+            grup.setdefault((o.tur, o.durum, sessiz, ayri), []).append(o)
+            if not sessiz:
+                self.bildirici.ekle(o)
+        for (_, _, sessiz, _), g in grup.items():
+            self.cikti.put(("olay", g, sessiz))
+
+    def _calisan_ayari(self):
+        calisan = [t for t in self.takip.values() if t.durum == "calisiyor"] if self.acik.is_set() else []
+        istek = bool(calisan and self.ayar["uyutma"])
+        if istek != self.uyutmuyor:
+            self.ekran.uyutma(istek)
+            self.uyutmuyor = istek
+        self.bildirici.kalp(
+            f"25 dakikadır nöbet programından ses yok. Bilgisayar kapanmış, uyumuş ya da internet kesilmiş olabilir. "
+            f"En son {saat(time.time())} itibarıyla {len(calisan)} bot çalışıyordu." if calisan else None)
+
+    def _istekler(self):
+        while True:
+            try:
+                f = self.istekler.get_nowait()
+            except queue.Empty:
+                return
+            f()
+
+    def durum_yolla(self, baslik, sonuc=None):
+        """Şu anki durumu fotoğrafıyla telefona yolla"""
+        def yap():
+            t = list(self.takip.values())
+            ad = lambda k: self.ayar["adlar"].get(k.ad) or k.ad
+            if not self.acik.is_set():
+                self.bildirici.yolla(baslik, "Nöbet duraklatılmış.", 3, "fish", None, sonuc)
+                return
+            satir = [f"{ad(k)}: {DURUM_YAZI[k.gorunen_durum].lower()}" + (
+                f", kalan {sure_yaz(k.kalan)}, yem {binlik(k.yem)}" if k.durum == "calisiyor" and k.kalan and k.yem is not None else "") for k in t]
+            foto = foto_birlestir([(ad(k), k.foto) for k in t if k.son and k.son.olgu == "okundu"]) if self.ayar["foto"] else None
+            self.bildirici.yolla(baslik, "\n".join(satir) or "Açık oyun penceresi yok.", 3, "fish", foto, sonuc)
+        self.istekler.put(yap)
+
+
+def dogal(m):
+    """'Alfa 2' < 'Alfa 10' sıralaması"""
+    return [int(p) if p.isdigit() else p for p in re.split(r"(\d+)", kucult(m))]
+
+
+GOK, SU, DIP, CIZGI = "#1C2A3D", "#113641", "#0C2831", "#1F4A56"
+YAZI, SOLUK, IYI, KOTU, UYARI = "#EAF0F0", "#93ADB5", "#A9D65C", "#FF7F6B", "#F5C542"
+RENK = {"iyi": IYI, "kotu": KOTU, "uyari": UYARI, "soluk": SOLUK, "yazi": YAZI}
+DURUM_RENK = {"calisiyor": IYI, "sure_doldu": UYARI, "gizli": UYARI, "araniyor": SOLUK, "kapali": SOLUK}
+
+
+def samandira(boy, tur, cizgi=1.0):
+    """Şamandıra resmi: 'dik' çalışıyor, 'yatik' sorun var, 'soluk' beklemede"""
+    k, w, h = 4, boy, round(boy * 1.7)
+    im = Image.new("RGBA", (w * k, h * k), (0, 0, 0, 0))
+    c = ImageDraw.Draw(im)
+    ust, kusak, alt, cubuk = {
+        "dik": ("#F5C542", "#FFFFFF", "#6FAEB3", "#EAF0F0"), "yatik": ("#FF6A55", "#FFFFFF", "#B9423A", "#EAF0F0"),
+        "soluk": ("#5F7884", "#8FA5AD", "#2F5963", "#6E8791")}[tur]
+    x, r = w * k / 2, w * k * .30
+    y0, y1 = h * k * .27, h * k * .80
+    c.line((x, k * 2, x, y0 + k * 4), fill=cubuk, width=round(k * 1.6 * cizgi))
+    c.ellipse((x - k * 2.2 * cizgi, 0, x + k * 2.2 * cizgi, k * 4.4 * cizgi), fill=ust)
+    c.line((x, y1 - k * 4, x, h * k - k), fill=cubuk, width=round(k * 1.4 * cizgi))
+    govde = Image.new("L", im.size, 0)
+    ImageDraw.Draw(govde).ellipse((x - r, y0, x + r, y1), fill=255)
+    boya = Image.new("RGBA", im.size, alt)
+    b = ImageDraw.Draw(boya)
+    orta = y0 + (y1 - y0) * .50
+    b.rectangle((0, 0, w * k, orta), fill=ust)
+    b.rectangle((0, orta - k * 3, w * k, orta + k), fill=kusak)
+    im.paste(boya, (0, 0), govde)
+    if tur == "yatik":
+        im = im.rotate(-78, Image.BICUBIC, expand=True)
+    return im.resize((round(im.width / k), round(im.height / k)), Image.LANCZOS)
+
+
+def ikon(tur, renk):
+    """Düğme simgesi: duraklat, baslat, cark"""
+    im = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
+    c = ImageDraw.Draw(im)
+    if tur == "duraklat":
+        c.rounded_rectangle((44, 24, 104, 232), 14, fill=renk)
+        c.rounded_rectangle((152, 24, 212, 232), 14, fill=renk)
+    elif tur == "baslat":
+        c.polygon(((56, 20), (232, 128), (56, 236)), fill=renk)
+    else:
+        for n in range(8):
+            a, k = np.pi * n / 4, []
+            for r, d in ((80, .30), (122, .19), (122, -.19), (80, -.30)):
+                k.append((128 + r * np.cos(a + d), 128 + r * np.sin(a + d)))
+            c.polygon(k, fill=renk)
+        c.ellipse((40, 40, 216, 216), fill=renk)
+        c.ellipse((90, 90, 166, 166), fill=(0, 0, 0, 0))
+    return im
+
+
+def sahne(w, h, su):
+    """Gökyüzü ve su arka planı"""
+    k = 2
+    im = Image.new("RGB", (w * k, h * k), GOK)
+    c = ImageDraw.Draw(im)
+    dalga = lambda genlik, boy, kay, y: [(x, (y + genlik * np.sin((x / k + kay) * 2 * np.pi / boy)) * k) for x in range(0, w * k + 4, 4)]
+    for renk, genlik, boy, kay, y in (("#28505E", 2.2, 92, 10, su - 4), ("#1A4350", 2.0, 128, 60, su + 1), (SU, 1.6, 74, 0, su + 6)):
+        c.polygon(dalga(genlik, boy, kay, y) + [(w * k, h * k), (0, h * k)], fill=renk)
+    return im.resize((w, h), Image.LANCZOS)
+
+
+def koyu_baslik(t):
+    """Pencerenin başlık çubuğunu koyu yap"""
+    if NT:
+        try:
+            v = ctypes.c_int(1)
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(wintypes.HWND(int(t.wm_frame(), 16)), 20, ctypes.byref(v), 4)
+        except (OSError, AttributeError, ValueError, tk.TclError):
+            pass
+
+
+class Duzen(threading.Thread):
+    """Alfa pencerelerini açar, kayıtlı yerlerine koyar, yerlerini kaydeder"""
+
+    HEDEF = {"Firefox": r"firefox ip\firefox.exe", "Alfa 1": "909167158", "Alfa 2": "909167250", "Alfa 3": "909167323"}
+    BEKLE = 600
+
+    def __init__(self, ekran, cikti):
+        super().__init__(daemon=True, name="duzen")
+        self.ekran, self.cikti, self.isler = ekran, cikti, queue.Queue()
+        self.kimlik, self.kapatilan = {}, set()
+        u, k, n = ekran.u, ekran.k, ctypes.WinDLL("ntdll")
+        H, B, I = wintypes.HWND, wintypes.BOOL, ctypes.c_int
+        for f, don, arg in (
+            (u.GetWindow, H, [H, wintypes.UINT]), (u.IsZoomed, B, [H]), (u.ShowWindow, B, [H, I]),
+            (u.GetWindowRect, B, [H, ctypes.POINTER(wintypes.RECT)]),
+            (u.SetWindowPos, B, [H, H, I, I, I, I, wintypes.UINT]),
+            (u.MonitorFromWindow, wintypes.HANDLE, [H, wintypes.DWORD]), (u.GetMonitorInfoW, B, [wintypes.HANDLE, ctypes.c_void_p]),
+            (u.PostMessageW, B, [H, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]),
+            (u.SetForegroundWindow, B, [H]), (u.GetForegroundWindow, H, []), (u.GetLastActivePopup, H, [H]),
+            (u.keybd_event, None, [wintypes.BYTE, wintypes.BYTE, wintypes.DWORD, ctypes.c_size_t]),
+            (k.SetDllDirectoryW, B, [wintypes.LPCWSTR]),
+            (n.NtQueryInformationProcess, wintypes.LONG, [wintypes.HANDLE, I, ctypes.c_void_p, wintypes.ULONG, ctypes.POINTER(wintypes.ULONG)]),
+        ):
+            f.restype, f.argtypes = don, arg
+        self.nt = n
+
+    def _surec_yazisi(self, pid):
+        """Sürecin exe yolu ve komut satırı, küçük harf"""
+        k = self.ekran.k
+        p = k.OpenProcess(0x1000, False, pid)
+        if not p:
+            return ""
+        try:
+            n, t = wintypes.DWORD(600), ctypes.create_unicode_buffer(600)
+            yol = t.value if k.QueryFullProcessImageNameW(p, 0, t, ctypes.byref(n)) else ""
+            komut, boy = "", wintypes.ULONG()
+            self.nt.NtQueryInformationProcess(p, 60, None, 0, ctypes.byref(boy))
+            if 16 <= boy.value <= 1 << 20:
+                b = ctypes.create_string_buffer(boy.value)
+                if self.nt.NtQueryInformationProcess(p, 60, b, boy.value, ctypes.byref(boy)) == 0:
+                    uz = ctypes.c_ushort.from_buffer(b).value
+                    adres = ctypes.c_void_p.from_buffer(b, ctypes.sizeof(ctypes.c_void_p)).value
+                    if adres and uz:
+                        komut = ctypes.wstring_at(adres, uz // 2)
+            return f"{yol} {komut}".lower()
+        finally:
+            k.CloseHandle(p)
+
+    def hedef_adi(self, h):
+        """Pencere hangi hesabın: Firefox, Alfa 1, Alfa 2, Alfa 3 ya da boş"""
+        pid = wintypes.DWORD()
+        self.ekran.u.GetWindowThreadProcessId(h, ctypes.byref(pid))
+        if (h, pid.value) not in self.kimlik:
+            if len(self.kimlik) > 500:
+                self.kimlik.clear()
+            y = self._surec_yazisi(pid.value)
+            if not y:
+                return ""
+            self.kimlik[h, pid.value] = next((ad for ad, iz in self.HEDEF.items() if iz in y), "")
+        return self.kimlik[h, pid.value]
+
+    def _hepsi(self, dolphin=False):
+        """[(hesap adı, pencere)]; dolphin verilirse Dolphin Anty'nin kendi pencereleri"""
+        u, sonuc = self.ekran.u, []
+
+        def bak(h, _):
+            if u.IsWindowVisible(h) and not u.GetWindow(h, 4) and self.ekran.baslik(h):
+                s = ctypes.create_unicode_buffer(120)
+                u.GetClassNameW(h, s, 120)
+                if s.value in self.ekran.SINIFLAR:
+                    ad = self.hedef_adi(h)
+                    if dolphin and not ad and self.ekran.program(h) == "dolphin anty.exe":
+                        sonuc.append(("Dolphin Anty", h))
+                    elif ad and not dolphin:
+                        sonuc.append((ad, h))
+            return True
+
+        u.EnumWindows(self.ekran.CB(bak), 0)
+        return sonuc
+
+    def bul(self):
+        """{hesap adı: pencere}"""
+        sonuc = {}
+        for ad, h in self._hepsi():
+            sonuc.setdefault(ad, h)
+        return sonuc
+
+    def _kapat_bekle(self, pencereler, sure):
+        """Pencerelere kapan de, süre içinde kapanmayanları döndür"""
+        for _, h in pencereler:
+            self.ekran.u.PostMessageW(h, 0x0010, 0, 0)
+        son = time.time() + sure
+        while pencereler and time.time() < son:
+            time.sleep(.3)
+            pencereler = [(ad, h) for ad, h in pencereler if self.ekran.var(h)]
+        return pencereler
+
+    def _cik_de(self, h):
+        """'Siteden çıkılsın mı?' sorusunda seçili duran Çık düğmesine Enter ile bas"""
+        u = self.ekran.u
+        u.keybd_event(0xFC, 0, 0, 0)        # boş tuş: Windows pencereyi öne getirmemize izin versin
+        u.keybd_event(0xFC, 0, 2, 0)
+        u.SetForegroundWindow(u.GetLastActivePopup(h) or h)
+        time.sleep(.25)
+        if u.GetAncestor(u.GetForegroundWindow(), 3) != h:
+            return
+        u.keybd_event(0x0D, 0x1C, 0, 0)
+        u.keybd_event(0x0D, 0x1C, 2, 0)
+        son = time.time() + 2
+        while self.ekran.var(h) and time.time() < son:
+            time.sleep(.1)
+
+    def _hepsini_kapat(self):
+        """Önce oyun pencereleri, hepsi kapanınca Dolphin Anty; hiçbir programı zorla sonlandırmaz"""
+        oyun = self._hepsi()
+        self.kapatilan.update(h for _, h in oyun)      # bilerek kapatılıyor, alarm verilmesin
+        kalan = self._kapat_bekle(oyun, 1.5)
+        for _ in range(3):
+            for _, h in kalan:
+                if self.ekran.var(h):
+                    self._cik_de(h)
+            kalan = [(ad, h) for ad, h in kalan if self.ekran.var(h)]
+            if not kalan:
+                break
+            kalan = self._kapat_bekle(kalan, 1.5)
+        self.kapatilan.difference_update(h for _, h in kalan)
+        dolphin = self._hepsi(True)
+        if dolphin and not kalan:
+            if any(ad != "Firefox" for ad, _ in oyun):
+                time.sleep(8)       # Dolphin kapanan profillerin oturumunu kaydetsin
+            self._kapat_bekle(dolphin, 8)
+        if not oyun and not dolphin:
+            self._soyle("Kapatılacak pencere bulunamadı", "uyari")
+        elif kalan:
+            self._soyle(f"Kapanmadı, elle kapat: {dizi(dict.fromkeys(ad for ad, _ in kalan))}", "kotu")
+        else:
+            self._soyle("Bütün oyun pencereleri kapatıldı", "iyi")
+
+    @classmethod
+    def oku(cls):
+        """Kayıtlı düzen: {hesap adı: [x, y, genişlik, yükseklik]}"""
+        d = _json_oku(DUZEN_YOLU) or {}
+        return {ad: [int(x) for x in y] for ad, y in d.items()
+                if ad in cls.HEDEF and isinstance(y, list) and len(y) == 4 and all(isinstance(x, (int, float)) for x in y)}
+
+    def yerler(self, pencere):
+        """Kayıtlı yerler; hiç kayıt yoksa Firefox'un durduğu ekranı dörde böl"""
+        d = self.oku()
+        if d or not pencere:
+            return d
+        b = (wintypes.DWORD * 10)(40)
+        self.ekran.u.GetMonitorInfoW(self.ekran.u.MonitorFromWindow(pencere.get("Firefox") or next(iter(pencere.values())), 2), b)
+        x0, y0, x1, y1 = (ctypes.c_long * 10).from_buffer(b)[5:9]
+        w, h = (x1 - x0) // 2, (y1 - y0) // 2
+        return {"Firefox": [x0, y0, w, h], "Alfa 1": [x0 + w, y0, x1 - x0 - w, h],
+                "Alfa 3": [x0, y0 + h, w, y1 - y0 - h], "Alfa 2": [x0 + w, y0 + h, x1 - x0 - w, y1 - y0 - h]}
+
+    def koy(self, h, yer):
+        """Pencereyi yerine koy"""
+        u = self.ekran.u
+        if u.IsIconic(h) or u.IsZoomed(h):
+            u.ShowWindow(h, 9)
+            time.sleep(.3)
+        u.SetWindowPos(h, None, *yer, 0x0054)     # sırasını ve etkin pencereyi değiştirme
+
+    def _ac(self, yol, *arg):
+        if not os.path.exists(yol):
+            return False
+        # Açılan program, exe'nin geçici klasöründeki dosyaları kullanmasın
+        self.ekran.k.SetDllDirectoryW(None)
+        try:
+            ortam = {a: v for a, v in os.environ.items() if not a.startswith(("_PYI", "_MEI", "TCL_", "TK_"))}
+            subprocess.Popen([yol, *arg], cwd=os.path.dirname(yol), env=ortam, close_fds=True)
+            return True
+        except OSError as e:
+            LOG.warning("açılamadı: %s: %s", yol, e)
+            return False
+        finally:
+            if getattr(sys, "_MEIPASS", None):
+                self.ekran.k.SetDllDirectoryW(sys._MEIPASS)
+
+    def _hepsini_ac(self):
+        yok = [ad for ad, tamam in (("Firefox IP", self._ac(FIREFOX_YOLU, "https://alfa2.org/")), ("Dolphin Anty", self._ac(DOLPHIN_YOLU))) if not tamam]
+        if yok:
+            self._soyle(f"{dizi(yok)} açılamadı", "kotu")
+        if len(yok) == 2:
+            return None
+        self._soyle("Pencereler açılıyor, açıldıkça yerine konacak")
+        return {"son": time.time() + self.BEKLE, "ilk": {}, "bitti": set()}
+
+    def _yerlestir(self):
+        p = self.bul()
+        y = self.yerler(p)
+        konan = [ad for ad in self.HEDEF if ad in p and ad in y]
+        for ad in konan:
+            self.koy(p[ad], y[ad])
+        self._soyle(f"Yerleştirildi: {dizi(konan)}" if konan else "Açık Alfa penceresi bulunamadı", "iyi" if konan else "uyari")
+
+    def _kaydet(self):
+        u, yeni, atlanan = self.ekran.u, {}, []
+        for ad, h in self.bul().items():
+            if u.IsIconic(h):
+                atlanan.append(ad)
+                continue
+            r = wintypes.RECT()
+            if u.GetWindowRect(h, ctypes.byref(r)):
+                yeni[ad] = [r.left, r.top, r.right - r.left, r.bottom - r.top]
+        if yeni:
+            try:
+                os.makedirs(os.path.dirname(DUZEN_YOLU), exist_ok=True)
+                with open(DUZEN_YOLU + ".yeni", "w", encoding="ascii") as f:
+                    json.dump({**self.oku(), **yeni}, f, indent=2)
+                os.replace(DUZEN_YOLU + ".yeni", DUZEN_YOLU)
+            except OSError as e:
+                LOG.error("düzen yazılamadı: %s", e)
+                self._soyle("Düzen kaydedilemedi", "kotu")
+                return
+        ek = f" ({dizi(atlanan)} küçültülmüş, atlandı)" if atlanan else ""
+        self._soyle((f"Düzen kaydedildi: {dizi(ad for ad in self.HEDEF if ad in yeni)}" if yeni else "Kaydedilecek açık pencere bulunamadı") + ek,
+                    "iyi" if yeni else "uyari")
+
+    def _soyle(self, metin, renk="yazi"):
+        self.cikti.put(("duzen_olay", metin, renk))
+
+    def _bekle_tur(self, b):
+        """Açılan her pencereyi yerine koy, 4 saniye sonra bir kez daha koy; iş bitince None"""
+        an, p = time.time(), self.bul()
+        y = self.yerler(p)
+        for ad, h in p.items():
+            if ad in b["bitti"] or ad not in y:
+                continue
+            if b["ilk"].get(ad, (None,))[0] != h:
+                b["ilk"][ad] = (h, an)
+                self.koy(h, y[ad])
+            elif an - b["ilk"][ad][1] >= 4:
+                self.koy(h, y[ad])
+                b["bitti"].add(ad)
+        self.cikti.put(("duzen", f"Yerleşen: {len(b['bitti'])}/{len(self.HEDEF)}"))
+        if len(b["bitti"]) == len(self.HEDEF) or an > b["son"]:
+            konan = [ad for ad in self.HEDEF if ad in b["bitti"]]
+            self._soyle(f"Yerleştirildi: {dizi(konan)}" if konan else "Pencere açılmadı, beklemeyi bıraktım", "iyi" if konan else "uyari")
+            return None
+        return b
+
+    def run(self):
+        """Ana döngü"""
+        bekle, son = None, 0.0
+        LOG.info("komut satırı okunabiliyor: %s", len(self._surec_yazisi(os.getpid()).split(".exe")) > 2)
+        while True:
+            try:
+                istek = self.isler.get(timeout=2)
+            except queue.Empty:
+                istek = None
+            try:
+                if istek == "ac":
+                    bekle = self._hepsini_ac()
+                elif istek == "kapat":
+                    bekle = None
+                    self.cikti.put(("duzen", "Kapatılıyor"))
+                    self._hepsini_kapat()
+                elif istek:
+                    {"yerlestir": self._yerlestir, "kaydet": self._kaydet}[istek]()
+                if bekle:
+                    bekle = self._bekle_tur(bekle)
+                elif istek or time.time() - son >= 6:
+                    son, p = time.time(), self.bul()
+                    self.cikti.put(("duzen", f"Açık: {len(p)}/{len(self.HEDEF)}"))
+            except Exception:
+                LOG.exception("düzen hatası")
+
+
+class Arayuz:
+    """Tek pencerelik panel"""
+
+    EN, SAHNE, SU = 680, 392, 140
+    SATIR = (("durum", 62), ("kalan", 101), ("yem", 143), ("tutulan", 185), ("haber", 227))
+    SATIR_AD = {"durum": "Durum", "kalan": "Kalan süre", "yem": "Yem", "tutulan": "Tutulan", "haber": "Haber ver"}
+
+    def __init__(self, ayar, ekran):
+        self.ayar, self.ekran = ayar, ekran
+        self.gelen = queue.Queue()
+        self.bildirici = Bildirici(ayar, lambda: self.gelen.put(("telefon",)))
+        self.duzen = Duzen(ekran, self.gelen)
+        self.nobetci = Nobetci(ayar, ekran, self.bildirici, self.gelen, self.duzen)
+        self.dinleyici = Dinleyici(ayar, lambda: self.nobetci.durum_yolla("Botların şu anki durumu"))
+        self.durak, self.ozetler, self.sutun = False, [], {}
+        self.sorunlu, self.sallanan, self.son_bakis, self.olay_no = False, {}, 0.0, 0
+        ctk.set_appearance_mode("dark")
+        self.kok = k = ctk.CTk(fg_color=DIP)
+        self.o = o = max(1.0, k.winfo_fpixels("1i") / 96) if NT else 1.0
+        k.title(UYGULAMA)
+        k.minsize(round(600 * o), round(650 * o))
+        k.geometry(self._konum())
+        self._simge(k)
+        aile = set(__import__("tkinter.font").font.families(k))
+        self.F1 = next((f for f in ("Bahnschrift SemiBold", "Poppins Medium", "Segoe UI Semibold") if f in aile), "Segoe UI")
+        self.F2 = next((f for f in ("Segoe UI", "Selawik", "DejaVu Sans") if f in aile), "TkDefaultFont")
+        self._kur()
+        k.protocol("WM_DELETE_WINDOW", self._kapat_sor)
+        k.report_callback_exception = lambda *a: LOG.error("arayüz hatası", exc_info=a)
+        self.gecmis = collections.deque(maxlen=50)
+        for z in (_json_oku(OLAY_YOLU) or {}).get("olaylar") or []:
+            if isinstance(z, list) and len(z) == 3:
+                self.gecmis.append(z)
+                self._satir(*z)
+        self.listeye("Nöbet başladı")
+        self.bilinen = set()
+        for t in (self.bildirici, self.nobetci, self.dinleyici, self.duzen):
+            t.start()
+        threading.Thread(target=self._surum_bak, daemon=True, name="surum").start()
+        k.after(150, self._bak)
+        k.after(1000, self._saniye)
+
+    def _konum(self):
+        o, w, h = self.o, round(self.EN * self.o), round(710 * self.o)
+        m = re.fullmatch(r"(\d+)x(\d+)([+-]-?\d+)([+-]-?\d+)", self.ayar["konum"])
+        if m:
+            x, y = int(m[3].lstrip("+")), int(m[4].lstrip("+"))
+            sx, sy = self.kok.winfo_vrootx(), self.kok.winfo_vrooty()
+            if sx <= x <= sx + self.kok.winfo_vrootwidth() - 200 and sy <= y <= sy + self.kok.winfo_vrootheight() - 200:
+                return f"{max(round(560 * o), int(m[1]))}x{max(round(600 * o), int(m[2]))}+{x}+{y}"
+        return f"{w}x{h}+{max(0, (self.kok.winfo_screenwidth() - w) // 2)}+{max(0, (self.kok.winfo_screenheight() - h) // 3)}"
+
+    def _simge(self, k, alarm=False):
+        yol = veri("simge_alarm.ico" if alarm else "simge.ico")
+        try:
+            k.iconbitmap(yol)
+        except tk.TclError:
+            pass
+
+    def yazi(self, boy, kalin=False):
+        """Ölçekli yazı tipi"""
+        return (self.F1 if kalin else self.F2, -round(boy * self.o))
+
+    def dugme(self, ana, metin, komut, w=110, asil=False, zemin=GOK):
+        """Tek tip düğme"""
+        o = self.o
+        return ctk.CTkButton(
+            ana, text=metin, command=komut, width=round(w * o), height=round(32 * o), corner_radius=round(8 * o), bg_color=zemin,
+            font=ctk.CTkFont(self.F2, round(13 * o)), fg_color=UYARI if asil else "#27405A" if zemin == GOK else "#1D4B58",
+            hover_color="#FFD766" if asil else "#33516F" if zemin == GOK else "#286070", text_color="#22200F" if asil else YAZI)
+
+    def _anahtar(self, ana, komut, acik, zemin):
+        """Aç kapa düğmesi"""
+        o = self.o
+        m = ctk.CTkSwitch(ana, text="", width=round(38 * o), switch_width=round(38 * o), switch_height=round(20 * o), border_width=round(2 * o), bg_color=zemin,
+                          fg_color="#2F5662", progress_color="#6FA83A", button_color=YAZI, button_hover_color="#FFFFFF", command=komut)
+        (m.select if acik else m.deselect)()
+        return m
+
+    def _kur(self):
+        o, k = self.o, self.kok
+        self.res = {t: ImageTk.PhotoImage(samandira(round(30 * o), t), master=k) for t in ("dik", "yatik", "soluk")}
+        self.tuval = c = tk.Canvas(k, height=round(self.SAHNE * o), bg=GOK, highlightthickness=0, bd=0)
+        c.pack(fill="x")
+        self.arka = c.create_image(0, 0, anchor="nw")
+        self.baslik = c.create_text(round(24 * o), round(20 * o), anchor="nw", fill=YAZI, font=self.yazi(27, True), text="Pencerelere bakılıyor")
+        self.alt = c.create_text(round(25 * o), round(58 * o), anchor="nw", fill=SOLUK, font=self.yazi(14), text="Oyundaki Balık Botu paneli aranıyor.")
+        # Sağ üst: büyük AnyDesk, altında duraklat/başlat ve ayar çarkı
+        self.iko = {t: ctk.CTkImage(ikon(t, renk), size=(round(b * o),) * 2) for t, renk, b in (
+            ("duraklat", YAZI, 13), ("baslat", "#22200F", 13), ("cark", YAZI, 18))}
+        self.any_dugme = self.dugme(c, "AnyDesk", self._anydesk, 156)
+        self.any_dugme.configure(height=round(46 * o), fg_color="#EF443B", hover_color="#FF6259", text_color="#FFFFFF",
+                                 font=ctk.CTkFont(self.F2, round(18 * o), "bold"))
+        self.dur_dugme = self.dugme(c, "Duraklat", self._duraklat, 112)
+        self.dur_dugme.configure(image=self.iko["duraklat"], compound="left")
+        self.ayar_dugme = self.dugme(c, "", self._ayarlar, 34)
+        self.ayar_dugme.configure(image=self.iko["cark"])
+        self.sag = [(c.create_window(0, round(y * o), anchor="ne", window=d), x) for d, x, y in (
+            (self.any_dugme, 24, 18), (self.ayar_dugme, 24, 72), (self.dur_dugme, 68, 72))]
+        self.satir = {ad: c.create_text(round(24 * o), round((self.SU + y) * o), anchor="w", fill=SOLUK, font=self.yazi(13), text=self.SATIR_AD[ad], state="hidden") for ad, y in self.SATIR}
+        self.bos = c.create_text(0, round((self.SU + 110) * o), anchor="center", fill=SOLUK, font=self.yazi(14), justify="center", text="", state="hidden")
+        c.bind("<Configure>", lambda e: self._yerlestir(e.width))
+        self.genislik = 0
+        alt = tk.Frame(k, bg=DIP)
+        alt.pack(fill="both", expand=True, padx=round(24 * o), pady=(round(14 * o), round(14 * o)))
+        t = tk.Frame(alt, bg=DIP)
+        t.pack(fill="x")
+        tk.Label(t, text="Telefon", bg=DIP, fg=SOLUK, font=self.yazi(13), width=0, anchor="w").pack(side="left")
+        self.tel = tk.Label(t, bg=DIP, fg=YAZI, font=self.yazi(14), anchor="w", justify="left")
+        self.tel.pack(side="left", padx=(round(14 * o), 8), fill="x", expand=True)
+        self.tel_bagla = self.dugme(t, "Telefonu bağla", self._telefon, 124, zemin=DIP)
+        self.tel_dene = self.dugme(t, "Deneme gönder", self._dene, 124, zemin=DIP)
+        self.tel_geldi = self.dugme(t, "Geldi", lambda: self._onayla(True), 124, True, DIP)
+        self.tel_gelmedi = self.dugme(t, "Gelmedi", lambda: self._onayla(False), 124, zemin=DIP)
+        self.soru = False
+        t = tk.Frame(alt, bg=DIP)
+        t.pack(fill="x", pady=(round(10 * o), 0))
+        tk.Label(t, text="Pencereler", bg=DIP, fg=SOLUK, font=self.yazi(13), anchor="w").pack(side="left")
+        for n, (metin, istek, w) in enumerate((("Düzeni kaydet", "kaydet", 112), ("Yerleştir", "yerlestir", 84), ("Hepsini kapat", "kapat", 108), ("Hepsini aç", "ac", 94))):
+            self.dugme(t, metin, self._oyunlari_kapat if istek == "kapat" else lambda i=istek: self.duzen.isler.put(i), w, zemin=DIP).pack(side="right", padx=(0, round(8 * o) if n else 0))
+        self.duz = tk.Label(t, bg=DIP, fg=YAZI, font=self.yazi(14), anchor="w", justify="left", wraplength=round(140 * o))
+        self.duz.pack(side="left", padx=(round(14 * o), 8), fill="x", expand=True)
+        tk.Frame(alt, bg=CIZGI, height=1).pack(fill="x", pady=round(12 * o))
+        self.liste = tk.Text(alt, bg=DIP, fg=YAZI, font=self.yazi(13), bd=0, highlightthickness=0, wrap="word", cursor="arrow",
+                             state="disabled", height=4, spacing1=round(3 * o), spacing3=round(3 * o), tabs=(round(56 * o),))
+        kaydir = ctk.CTkScrollbar(alt, command=self.liste.yview, width=round(12 * o), fg_color=DIP, button_color="#24515E", button_hover_color="#2F6675")
+        self.liste.configure(yscrollcommand=kaydir.set)
+        kaydir.pack(side="right", fill="y")
+        self.liste.pack(side="left", fill="both", expand=True)
+        for ad, r in RENK.items():
+            self.liste.tag_configure(ad, foreground=r)
+        self.liste.tag_configure("satir", lmargin2=round(56 * o))
+        self._telefon_yaz()
+
+    def _yerlestir(self, w):
+        if w < 200 or w == self.genislik:
+            return
+        self.genislik, o, c = w, self.o, self.tuval
+        self.arka_res = ImageTk.PhotoImage(sahne(w, round(self.SAHNE * o), round(self.SU * o)), master=self.kok)
+        c.itemconfigure(self.arka, image=self.arka_res)
+        for i, x in self.sag:
+            c.coords(i, w - round(x * o), c.coords(i)[1])
+        c.coords(self.bos, w / 2, round((self.SU + 110) * o))
+        c.itemconfigure(self.alt, width=w - round(222 * o))
+        c.itemconfigure(self.bos, width=w - round(120 * o))
+        self._sutunlar(True)
+        self._basliklar(time.time())
+
+    def _sigdir(self, metin):
+        """Başlığı düğmelere değmeyecek boyda yaz"""
+        yer = self.genislik - round(222 * self.o)
+        for boy in range(27, 14, -1):
+            f = self.yazi(boy, True)
+            if tkfont.Font(root=self.kok, font=f).measure(metin) <= yer:
+                break
+        self.tuval.itemconfigure(self.baslik, font=f)
+
+    def _sutunlar(self, zorla=False):
+        """Her pencere için bir sütun kur"""
+        o, c, adlar = self.o, self.tuval, [z["ad"] for z in self.ozetler]
+        if not zorla and list(self.sutun) == adlar:
+            return
+        for s in self.sutun.values():
+            for i in s["ogeler"]:
+                c.delete(i)
+            s["haber"].destroy()
+            s["kaldir"].destroy()
+        self.sutun = {}
+        for i in self.satir.values():
+            c.itemconfigure(i, state="normal" if adlar else "hidden")
+        sol = round(112 * o)
+        en = (self.genislik - sol - round(10 * o)) / max(1, len(adlar))
+        for n, ad in enumerate(adlar):
+            x = sol + en * (n + .5)
+            y = lambda d: round((self.SU + d) * o)
+            s = {"x": x, "ad": c.create_text(x, y(38), anchor="center", fill=YAZI, font=self.yazi(16, True), text=self._ad(ad), width=en - 6, justify="center")}
+            s["ip"] = c.create_line(x, y(12), x, y(27), fill="#3B6B76")
+            s["res"] = c.create_image(x, round((self.SU - 4) * o), anchor="center", image=self.res["soluk"])
+            for r, d in self.SATIR[:4]:
+                if r == "durum":
+                    s[r] = c.create_text(x, y(d - 9), anchor="n", fill=YAZI, text="", width=en - 4, justify="center", font=self.yazi(14))
+                else:
+                    s[r] = c.create_text(x, y(d), anchor="center", fill=YAZI, text="", width=en - 4, justify="center", font=self.yazi(17, True))
+                    s[r + "_not"] = c.create_text(x, y(d + 17), anchor="center", fill=SOLUK, text="", width=en, justify="center", font=self.yazi(11.5))
+            s["haber"] = self._anahtar(c, lambda a=ad: self._sustur(a), ad not in self.ayar["sessiz"], SU)
+            s["kaldir"] = self.dugme(c, "Kaldır", lambda a=ad: self.nobetci.kaldir(a), 70, zemin=SU)
+            s["kaldir"].configure(height=round(24 * o))
+            s["haber_yer"] = c.create_window(x, y(227), anchor="center", window=s["haber"])
+            s["ogeler"] = [v for a, v in s.items() if a not in ("x", "haber", "kaldir", "ogeler")]
+            self.sutun[ad] = s
+        self._doldur()
+
+    def _ad(self, ad):
+        a = self.ayar["adlar"].get(ad) or ad
+        return a if len(a) <= 15 else a[:14] + "…"
+
+    def _doldur(self):
+        """Sütunlardaki yazıları güncelle"""
+        c, an = self.tuval, time.time()
+        for z in self.ozetler:
+            s = self.sutun.get(z["ad"])
+            if not s:
+                continue
+            d = z["durum"]
+            sorun = d in SORUN and z["calisti"]
+            renk = SOLUK if self.durak else DURUM_RENK.get(d, KOTU if sorun else SOLUK)
+            metin = DURUM_YAZI[d]
+            if sorun and an - z["durum_an"] >= 60:
+                metin += f"\n{sure_yaz(an - z['durum_an'])}"
+            c.itemconfigure(s["durum"], text=metin, fill=renk)
+            c.itemconfigure(s["ad"], text=self._ad(z["ad"]))
+            c.itemconfigure(s["haber_yer"], window=s["kaldir" if d == "kapandi" else "haber"])
+            c.itemconfigure(s["res"], image=self.res["soluk" if self.durak else "dik" if d == "calisiyor" else "yatik" if sorun else "soluk"])
+            canli = YAZI if d == "calisiyor" and not self.durak else SOLUK
+            kalan, yem = z["kalan"], z["yem"]
+            c.itemconfigure(s["kalan"], text="-" if kalan is None else "bitti" if kalan < 1 else sure_yaz(kalan), fill=canli)
+            c.itemconfigure(s["kalan_not"], text=f"bitiş {saat(z['bakildi'] + kalan)}" if kalan and d == "calisiyor" else "")
+            c.itemconfigure(s["yem"], text="-" if yem is None else binlik(yem), fill=canli)
+            bitis = z["yem_bitis"]
+            yetmez = bool(bitis and kalan and bitis < z["bakildi"] + kalan)
+            c.itemconfigure(s["yem_not"], text="" if d != "calisiyor" or not bitis else f"bitiş {saat(bitis)}" if yetmez else "süreye yeter", fill=UYARI if yetmez else SOLUK)
+            c.itemconfigure(s["tutulan"], text="-" if z["tutulan"] is None else binlik(z["tutulan"]), fill=canli)
+            c.itemconfigure(s["tutulan_not"], text="" if z["atis"] is None else f"{binlik(z['atis'])} atışta")
+        self._basliklar(an)
+
+    def _basliklar(self, an):
+        c, z = self.tuval, self.ozetler
+        sorun = [t for t in z if t["durum"] in SORUN and t["calisti"]]
+        calisan = [t for t in z if t["durum"] == "calisiyor"]
+        renk, bakis = YAZI, "az önce" if an - self.son_bakis < 5 else f"{sure_yaz(an - self.son_bakis)} önce"
+        if self.durak:
+            b, a = "Nöbet duraklatıldı", "Bot durursa telefonuna haber gelmez."
+        elif not z:
+            b, a = "Oyun penceresi bulunamadı" if self.son_bakis else "Pencerelere bakılıyor", "Oyundaki Balık Botu paneli aranıyor."
+        elif len(sorun) == 1:
+            t = sorun[0]
+            dk = max(1, round((an - t["durum_an"]) / 60))
+            b, renk = alarm_basligi(t["durum"], self._ad(t["ad"])), KOTU
+            a = f"Saat {saat(t['durum_an'])}. " + (f"Oyundaki yazı: “{t['yazi']}”" if t["yazi"] else ANLATIM[t["durum"]].format(dk=dk))
+        elif sorun:
+            b, renk = f"{len(sorun)} bot çalışmıyor", KOTU
+            a = ", ".join(f"{self._ad(t['ad'])} {KISA[t['durum']]}" for t in sorun) + "."
+        elif calisan and len(calisan) == len(z):
+            b, a = f"{len(z)} bot da çalışıyor" if len(z) > 1 else "Bot çalışıyor", f"Son bakış {bakis}."
+        elif calisan:
+            gizli = [self._ad(t["ad"]) for t in z if t["durum"] == "gizli"]
+            diger = [t for t in z if t["durum"] not in ("calisiyor", "gizli")]
+            b = f"{len(calisan)} bot çalışıyor"
+            a = " ".join(x for x in (
+                ", ".join(f"{self._ad(t['ad'])}: {DURUM_YAZI[t['durum']].lower()}" for t in diger) + "." if diger else "",
+                f"{dizi(gizli)} başka bir pencerenin arkasında, bakılamıyor." if gizli else "") if x)
+        elif any(t["durum"] == "araniyor" for t in z):
+            b, a = "Pencerelere bakılıyor", "Oyundaki Balık Botu paneli aranıyor."
+        elif all(t["durum"] == "sure_doldu" for t in z):
+            b, a = "Günlük süre doldu", "Süre gece yarısı yenilenir."
+        else:
+            b, a = "Çalışan bot yok", ", ".join(f"{self._ad(t['ad'])}: {DURUM_YAZI[t['durum']].lower()}" for t in z) + "."
+        self._sigdir(b)
+        c.itemconfigure(self.baslik, text=b, fill=renk)
+        c.itemconfigure(self.alt, text=a)
+        bos = "" if z or self.durak or not self.son_bakis else "Oyunu tarayıcıda aç ve Balık Botu paneli ekranda görünsün.\nPencere kendiliğinden buraya eklenir."
+        c.itemconfigure(self.bos, text=bos, state="normal" if bos else "hidden")
+        if bool(sorun) != self.sorunlu:
+            self.sorunlu = bool(sorun)
+            self._simge(self.kok, self.sorunlu)
+        self.kok.title(f"{b} – {UYGULAMA}")
+
+    def _bak(self):
+        """İş parçacıklarından gelenleri işle"""
+        yeni = False
+        try:
+            while True:
+                m = self.gelen.get_nowait()
+                if m[0] == "ozet":
+                    if not self.durak:
+                        self.ozetler, self.son_bakis, yeni = m[1], time.time(), True
+                elif m[0] == "olay":
+                    self._olay(m[1], m[2])
+                elif m[0] == "duzen":
+                    self.duz.configure(text=m[1])
+                elif m[0] == "duzen_olay":
+                    self.listeye(m[1], m[2])
+                elif m[0] == "telefon":
+                    self._telefon_yaz()
+                elif m[0] == "hata":
+                    self.tuval.itemconfigure(self.baslik, text="Program açılamadı", fill=KOTU)
+                    self.tuval.itemconfigure(self.alt, text=m[1])
+                elif m[0] == "is":
+                    m[1]()
+        except queue.Empty:
+            pass
+        if yeni:
+            gorulen = {z["ad"] for z in self.ozetler if z["durum"] != "araniyor"}
+            if gorulen - self.bilinen and not any(z["durum"] == "araniyor" for z in self.ozetler):
+                self.listeye(f"Bakılan pencereler: {dizi(self._ad(a) for a in sorted(gorulen, key=dogal))}")
+                self.bilinen = gorulen
+            self._sutunlar()
+            self._doldur()
+            if self.kok.state() != "iconic":
+                self._salla(0)
+        self.kok.after(150, self._bak)
+
+    def _salla(self, n):
+        """Her bakışta çalışan şamandıralar bir kez batıp çıkar"""
+        o, calisan = self.o, {z["ad"] for z in self.ozetler if z["durum"] == "calisiyor"} if not self.durak else set()
+        en = 0
+        for i, (ad, s) in enumerate(self.sutun.items()):
+            t = n - i
+            d = 3.2 * np.sin(np.pi * t / 7) if ad in calisan and 0 < t < 7 else 0
+            self.tuval.coords(s["res"], s["x"], round((self.SU - (4 if ad in calisan or self.durak else 2)) * o + d * o))
+            en = max(en, i)
+        if n < 7 + en:
+            self.kok.after(45, lambda: self._salla(n + 1))
+
+    def _saniye(self):
+        if self.ozetler and not self.durak:
+            self._basliklar(time.time())
+        self.kok.after(1000, self._saniye)
+
+    def _olay(self, olaylar, sessiz):
+        o, (metin, renk) = olaylar[0], olay_satiri(olaylar)
+        if sessiz:
+            metin += " (haber verme kapalı)"
+        self.listeye(metin, renk, o.an)
+        if o.tur == "alarm" and NT:
+            self.ekran.dikkat(int(self.kok.wm_frame(), 16))
+            if self.ayar["ses"] and not sessiz:
+                __import__("winsound").PlaySound("SystemExclamation", 0x00010001)
+
+    def listeye(self, metin, renk="yazi", an=None):
+        """Son olaylara satır ekle"""
+        LOG.info("olay: %s", metin)
+        z = [metin, renk, an or time.time()]
+        self.gecmis.append(z)
+        self._satir(*z)
+        try:
+            with open(OLAY_YOLU + ".yeni", "w", encoding="utf-8") as f:
+                json.dump({"olaylar": list(self.gecmis)}, f, ensure_ascii=False)
+            os.replace(OLAY_YOLU + ".yeni", OLAY_YOLU)
+        except OSError as e:
+            LOG.warning("olaylar yazılamadı: %s", e)
+
+    def _satir(self, metin, renk, an):
+        t = self.liste
+        bugun = time.localtime(an)[:3] == time.localtime()[:3]
+        t.configure(state="normal")
+        t.insert("1.0", f"{saat(an) if bugun else time.strftime('%d.%m', time.localtime(an))}\t", ("soluk", "satir"), metin + "\n", (renk, "satir"))
+        if int(t.index("end-1c").split(".")[0]) > 51:
+            t.delete("51.0", "end")
+        t.configure(state="disabled")
+
+    def _telefon_yaz(self):
+        h, y = self.bildirici.hata, self.bildirici.kuyruk
+        for d in (self.tel_bagla, self.tel_dene, self.tel_geldi, self.tel_gelmedi):
+            d.pack_forget()
+        for n, d in enumerate((self.tel_gelmedi, self.tel_geldi) if self.soru else (self.tel_bagla, self.tel_dene)):
+            d.pack(side="right", padx=(0, round(8 * self.o) if n else 0))
+        if self.soru:
+            self.tel.configure(text="Gönderildi, telefonuna geldi mi?", fg=YAZI)
+        elif h and y:
+            m = {"internet": "İnternet yok, bağlanınca gönderilecek", "hak": "Bugünkü bildirim hakkı doldu, sonra denenecek"}.get(h, "Gönderilemedi, yeniden deneniyor")
+            self.tel.configure(text=m, fg=KOTU)
+        elif not self.ayar["telefon_onay"]:
+            self.tel.configure(text="Henüz denenmedi", fg=UYARI)
+        else:
+            self.tel.configure(text="Bağlı" + (f", son haber {saat(self.bildirici.son_giden)}" if self.bildirici.son_giden else ""), fg=YAZI)
+        asil = not self.ayar["telefon_onay"]
+        self.tel_bagla.configure(fg_color=UYARI if asil else "#1D4B58", hover_color="#FFD766" if asil else "#286070", text_color="#22200F" if asil else YAZI)
+
+    def _onayla(self, geldi):
+        self.soru = False
+        self.ayar["telefon_onay"] = geldi
+        self.ayar.kaydet()
+        self._telefon_yaz()
+        if geldi:
+            self.listeye("Telefon bağlantısı çalışıyor", "iyi")
+        else:
+            self._telefon()
+
+    def _dene(self, bitince=None):
+        self.tel_dene.configure(state="disabled", text="Gönderiliyor")
+
+        def sonuc(ok, sebep):
+            def yap():
+                self.tel_dene.configure(state="normal", text="Deneme gönder")
+                if ok:
+                    self.listeye("Deneme telefona gönderildi", "yazi")
+                else:
+                    self.listeye({"internet": "Deneme gönderilemedi, internet yok", "hak": "Deneme gönderilemedi, bugünkü bildirim hakkı doldu"}.get(sebep, "Deneme gönderilemedi, bildirim sunucusu kabul etmedi"), "kotu")
+                self.soru = ok and not bitince and not self.ayar["telefon_onay"]
+                self._telefon_yaz()
+                if bitince:
+                    bitince(ok)
+            self.gelen.put(("is", yap))
+
+        self.nobetci.durum_yolla("Deneme: botların durumu", sonuc)
+
+    def _duraklat(self):
+        self.durak = not self.durak
+        self.nobetci.duraklat(self.durak)
+        self.dur_dugme.configure(text="Başlat" if self.durak else "Duraklat", image=self.iko["baslat" if self.durak else "duraklat"], fg_color=UYARI if self.durak else "#27405A",
+                                 hover_color="#FFD766" if self.durak else "#33516F", text_color="#22200F" if self.durak else YAZI)
+        self.listeye("Nöbet duraklatıldı" if self.durak else "Nöbet yeniden başladı", "uyari" if self.durak else "yazi")
+        self._doldur()
+
+    def _anydesk(self):
+        try:
+            os.startfile(ANYDESK)
+        except (OSError, AttributeError):
+            self.listeye("AnyDesk bulunamadı: " + ANYDESK, "kotu")
+
+    def _sustur(self, ad):
+        s = set(self.ayar["sessiz"])
+        s.symmetric_difference_update({ad})
+        self.ayar["sessiz"] = sorted(s)
+        self.ayar.kaydet()
+        self.listeye(f"{self._ad(ad)} için haber verme {'kapatıldı' if ad in s else 'açıldı'}")
+
+    def _pencere(self, baslik, w):
+        """Ortalanmış küçük pencere"""
+        t = tk.Toplevel(self.kok, bg=DIP)
+        t.withdraw()
+        t.title(baslik)
+        t.resizable(False, False)
+        t.transient(self.kok)
+        g = tk.Frame(t, bg=DIP)
+        g.pack(fill="both", expand=True, padx=round(26 * self.o), pady=round(22 * self.o))
+        g.columnconfigure(0, minsize=round((w - 52) * self.o))
+
+        def ac():
+            t.update_idletasks()
+            gw, gh = t.winfo_reqwidth(), t.winfo_reqheight()
+            x = self.kok.winfo_rootx() + (self.kok.winfo_width() - gw) // 2
+            y = self.kok.winfo_rooty() + max(20, (self.kok.winfo_height() - gh) // 2)
+            t.geometry(f"+{x}+{max(0, y)}")
+            self._simge(t)
+            koyu_baslik(t)
+            t.deiconify()
+            t.lift()
+            t.focus_force()
+            t.grab_set()
+        t.bind("<Escape>", lambda e: t.destroy())
+        return t, g, ac
+
+    def _metin(self, ana, metin, boy=14, renk=YAZI, kalin=False, w=0):
+        return tk.Label(ana, text=metin, bg=ana["bg"], fg=renk, font=self.yazi(boy, kalin), justify="left", anchor="w", wraplength=round(w * self.o) if w else 0)
+
+    def _telefon(self):
+        o, a = self.o, self.ayar
+        t, g, ac = self._pencere("Telefonu bağla", 560)
+        self._metin(g, "Telefonu bağla", 22, YAZI, True).grid(row=0, column=0, sticky="w")
+        self._metin(g, "Haberler telefona “ntfy” adlı ücretsiz uygulamayla gelir. Bir kez kurman yeterli.", 14, SOLUK, w=500).grid(row=1, column=0, sticky="w", pady=(round(4 * o), round(18 * o)))
+        kareler = []
+        adimlar = (
+            ("1. ntfy uygulamasını kur", "Telefonda Play Store'u aç, ntfy yaz ve kur. Ya da kamerayla bu kareyi okut.", "https://play.google.com/store/apps/details?id=io.heckel.ntfy"),
+            ("2. Bu kanala abone ol", "ntfy içinde + işaretine bas, aşağıdaki adı yaz ve abone ol. Kare açılırsa kendiliğinden abone olur.", f"ntfy://{a['sunucu'].split('//')[-1].rstrip('/')}/{a['kanal']}"),
+        )
+        surum = max(segno.make_qr(ic, error="m").version for _, _, ic in adimlar)
+        for n, (b, m, ic) in enumerate(adimlar):
+            s = tk.Frame(g, bg=DIP)
+            s.grid(row=2 + n, column=0, sticky="ew", pady=(0, round(16 * o)))
+            s.columnconfigure(1, weight=1)
+            kare = io.BytesIO()
+            segno.make_qr(ic, error="m", version=surum).save(kare, kind="png", scale=max(2, round(3 * o)), border=3)
+            r = ImageTk.PhotoImage(Image.open(kare), master=self.kok)
+            kareler.append(r)
+            tk.Label(s, image=r, bg=DIP, bd=0).grid(row=0, column=0, sticky="n")
+            s = tk.Frame(s, bg=DIP)
+            s.grid(row=0, column=1, sticky="nw")
+            self._metin(s, b, 16, YAZI, True).grid(row=0, column=0, sticky="w", padx=(round(16 * o), 0))
+            self._metin(s, m, 13, SOLUK, w=350).grid(row=1, column=0, sticky="w", padx=(round(16 * o), 0), pady=(round(4 * o), 0))
+            if n == 1:
+                k = tk.Frame(s, bg=DIP)
+                k.grid(row=2, column=0, sticky="w", padx=(round(16 * o), 0), pady=(round(8 * o), 0))
+                e = ctk.CTkEntry(k, width=round(262 * o), height=round(32 * o), fg_color="#143C48", border_color=CIZGI, text_color=YAZI, font=ctk.CTkFont(self.F2, round(14 * o)))
+                e.insert(0, a["kanal"])
+                e.configure(state="readonly")
+                e.pack(side="left")
+
+                def kopyala():
+                    self.kok.clipboard_clear()
+                    self.kok.clipboard_append(a["kanal"])
+                    kop.configure(text="Kopyalandı")
+                    t.after(1500, lambda: kop.winfo_exists() and kop.configure(text="Kopyala"))
+                kop = self.dugme(k, "Kopyala", kopyala, 84, zemin=DIP)
+                kop.pack(side="left", padx=round(8 * o))
+        t.kareler = kareler
+        self._metin(g, "3. Dene", 16, YAZI, True).grid(row=4, column=0, sticky="w")
+        durum = self._metin(g, "Telefonuna botların fotoğraflı durumu gelecek.", 13, SOLUK, w=500)
+        durum.grid(row=5, column=0, sticky="w", pady=(round(4 * o), round(10 * o)))
+        alt = tk.Frame(g, bg=DIP)
+        alt.grid(row=6, column=0, sticky="ew")
+
+        def bitti(ok):
+            if not t.winfo_exists():
+                return
+            dene.configure(state="normal", text="Yeniden gönder" if ok else "Deneme gönder")
+            durum.configure(text="Gönderildi. Telefonuna geldi mi?" if ok else "Gönderilemedi. İnternetini kontrol edip yeniden dene.", fg=YAZI if ok else KOTU)
+            if ok:
+                geldi.pack(side="left", padx=(round(8 * o), 0))
+                gelmedi.pack(side="left", padx=(round(8 * o), 0))
+
+        def gonder():
+            dene.configure(state="disabled", text="Gönderiliyor")
+            self._dene(bitti)
+
+        def onay(v):
+            if v:
+                t.destroy()
+                self._onayla(True)
+            else:
+                a["telefon_onay"] = False
+                a.kaydet()
+                self._telefon_yaz()
+                durum.configure(text="Kanal adını harfi harfine kontrol et. Telefonun ayarlarında ntfy için bildirim izni açık olmalı.", fg=UYARI)
+        dene = self.dugme(alt, "Deneme gönder", gonder, 130, True, DIP)
+        geldi, gelmedi = self.dugme(alt, "Evet, geldi", lambda: onay(True), 104, zemin=DIP), self.dugme(alt, "Gelmedi", lambda: onay(False), 90, zemin=DIP)
+        dene.pack(side="left")
+        self.dugme(alt, "Kapat", t.destroy, 80, zemin=DIP).pack(side="right")
+        ac()
+
+    def _ayarlar(self):
+        o, a = self.o, self.ayar
+        t, g, ac = self._pencere("Ayarlar", 520)
+        self._metin(g, "Ayarlar", 22, YAZI, True).grid(row=0, column=0, sticky="w", pady=(0, round(12 * o)))
+        satir = [1]
+
+        def yeni(metin, aciklama=""):
+            s = tk.Frame(g, bg=DIP)
+            s.grid(row=satir[0], column=0, sticky="ew", pady=round(5 * o))
+            s.columnconfigure(0, weight=1)
+            satir[0] += 1
+            self._metin(s, metin, 14).grid(row=0, column=0, sticky="w")
+            if aciklama:
+                self._metin(s, aciklama, 12, SOLUK, w=350).grid(row=1, column=0, sticky="w")
+            return s
+
+        def secim(metin, ad, sec, aciklama=""):
+            s = yeni(metin, aciklama)
+            ters = {v: k for k, v in sec.items()}
+            m = ctk.CTkOptionMenu(s, values=list(sec), width=round(116 * o), height=round(30 * o), fg_color="#1D4B58", button_color="#286070", button_hover_color="#33788B",
+                                  dropdown_fg_color="#143C48", dropdown_hover_color="#286070", text_color=YAZI, font=ctk.CTkFont(self.F2, round(13 * o)), dropdown_font=ctk.CTkFont(self.F2, round(13 * o)),
+                                  command=lambda v: (a.__setitem__(ad, sec[v]), a.kaydet()))
+            m.set(ters.get(a[ad], str(a[ad])))
+            m.grid(row=0, column=1, rowspan=2, sticky="e")
+
+        def anahtar(metin, ad, aciklama=""):
+            s = yeni(metin, aciklama)
+            m = self._anahtar(s, lambda: (a.__setitem__(ad, not a[ad]), a.kaydet()), a[ad], DIP)
+            m.grid(row=0, column=1, rowspan=2, sticky="e")
+
+        secim("Yem azalınca haber ver", "yem_esik", {"Kapalı": 0, "50 kalınca": 50, "100 kalınca": 100, "200 kalınca": 200, "500 kalınca": 500})
+        secim("Günlük süre bitmeden haber ver", "sure_uyari_dk", {"Kapalı": 0, "10 dk önce": 10, "30 dk önce": 30, "60 dk önce": 60})
+        secim("Olta atmazsa durmuş say", "takilma_dk", {"3 dk sonra": 3, "4 dk sonra": 4, "6 dk sonra": 6, "10 dk sonra": 10}, "Bot çalışıyor görünüp olta atmadığında")
+        anahtar("Habere panelin fotoğrafını ekle", "foto", "Yalnızca Balık Botu paneli gönderilir, ekranın geri kalanı değil")
+        anahtar("Bilgisayar ya da internet giderse haber ver", "kalp", "25 dakika ses çıkmazsa telefonuna mesaj gelir")
+        anahtar("Bot durunca bilgisayarda da ses çal", "ses")
+        anahtar("Botlar çalışırken bilgisayar uyumasın", "uyutma")
+        anahtar("Üstünü kapatan pencereyi saydamlaştır", "saydam",
+                "Tam ekran video gibi bir pencere oyunun üstünü kapatınca, tarayıcı çizmeyi bırakıp bot görünmez oluyor. "
+                "Üstteki pencere %99,6 opak yapılırsa bu olmuyor; gözle fark edilmez.")
+        s = yeni(f"Sürüm {SURUM}", "Yeni sürüm varsa indirip kendini değiştirir")
+        self.dugme(s, "Güncelle", self._guncelle, 110, False, DIP).grid(row=0, column=1, rowspan=2, sticky="e")
+        adlar = [z["ad"] for z in self.ozetler]
+        kutular = {}
+        if adlar:
+            self._metin(g, "Pencere adları", 14).grid(row=satir[0], column=0, sticky="w", pady=(round(12 * o), round(4 * o)))
+            s = tk.Frame(g, bg=DIP)
+            s.grid(row=satir[0] + 1, column=0, sticky="ew")
+            satir[0] += 2
+            for n, ad in enumerate(adlar):
+                e = ctk.CTkEntry(s, width=round(112 * o), height=round(30 * o), fg_color="#143C48", border_color=CIZGI, text_color=YAZI, font=ctk.CTkFont(self.F2, round(13 * o)))
+                e.insert(0, self._ad(ad))
+                e.grid(row=n // 4, column=n % 4, padx=(0, round(6 * o)), pady=round(3 * o))
+                kutular[ad] = e
+
+        def kapat():
+            for ad, e in kutular.items():
+                v = e.get().strip()[:18]
+                if v and v != ad:
+                    a["adlar"][ad] = v
+                else:
+                    a["adlar"].pop(ad, None)
+            a.kaydet()
+            t.destroy()
+            self._doldur()
+        t.protocol("WM_DELETE_WINDOW", kapat)
+        t.bind("<Escape>", lambda e: kapat())
+        self.dugme(g, "Tamam", kapat, 96, True, DIP).grid(row=satir[0], column=0, sticky="e", pady=(round(18 * o), 0))
+        ac()
+
+    def _guncelle(self):
+        """Güncellemeye bak, varsa indir ve programı yenisiyle değiştir"""
+        o = self.o
+        t, g, ac = self._pencere("Güncelleme", 420)
+        b = self._metin(g, "Bakılıyor...", 20, YAZI, True)
+        b.grid(row=0, column=0, sticky="w")
+        a = self._metin(g, f"Şu anki sürüm {SURUM}", 13, SOLUK, w=340)
+        a.grid(row=1, column=0, sticky="w", pady=(round(8 * o), 0))
+        kapali = []
+        t.protocol("WM_DELETE_WINDOW", lambda: (kapali.append(1), t.destroy()))
+        t.bind("<Escape>", lambda e: (kapali.append(1), t.destroy()))
+
+        def yaz(baslik, alt):
+            def uygula():
+                if not kapali:
+                    b.configure(text=baslik)
+                    a.configure(text=alt)
+            self.gelen.put(("is", uygula))
+
+        def is_parcasi():
+            if not getattr(sys, "frozen", False):
+                yaz("Güncellenemiyor", "Bu, kaynaktan çalışan bir kopya.")
+                return
+            y = Guncelleme.yeni_var()
+            if not y:
+                yaz("Güncel", f"Sürüm {SURUM} en son sürüm.")
+                return
+            yaz(f"Yeni sürüm {y[0]}", "İndiriliyor...")
+            try:
+                dosya = Guncelleme.indir(y[1], lambda p: yaz(f"Yeni sürüm {y[0]}", f"İndiriliyor, %{int(p * 100)}"))
+            except Exception as e:
+                LOG.warning("güncelleme inmedi: %s", e)
+                yaz("İndirilemedi", "İnternet bağlantısını kontrol edip tekrar dene.")
+                return
+            LOG.info("güncelleme indirildi: %s -> %s", SURUM, y[0])
+            yaz("Hazır", "Program kapanıp yeni sürümle açılıyor.")
+            self.gelen.put(("is", lambda: self.kok.after(1500, lambda: (Guncelleme.degistir(dosya), self.kapat()))))
+        threading.Thread(target=is_parcasi, daemon=True, name="guncelleme").start()
+        ac()
+
+    def _surum_bak(self):
+        """Açılışta sessizce yeni sürüm var mı diye bak"""
+        time.sleep(20)
+        y = Guncelleme.yeni_var() if getattr(sys, "frozen", False) else None
+        if y:
+            self.gelen.put(("is", lambda: self.listeye(f"Yeni sürüm {y[0]} çıktı, Ayarlar'dan güncelleyebilirsin", "uyari")))
+
+    def _oyunlari_kapat(self):
+        o, n = self.o, sum(z["durum"] == "calisiyor" for z in self.ozetler)
+        t, g, ac = self._pencere("Hepsini kapat", 420)
+        self._metin(g, "Bütün oyunlar kapansın mı?", 20, YAZI, True).grid(row=0, column=0, sticky="w")
+        self._metin(g, "Firefox IP, açık Dolphin profilleri ve Dolphin Anty kapanır." + (f" Şu an {n} bot çalışıyor, onlar da durur." if n else ""),
+                    14, SOLUK, w=368).grid(row=1, column=0, sticky="w", pady=(round(6 * o), round(18 * o)))
+        s = tk.Frame(g, bg=DIP)
+        s.grid(row=2, column=0, sticky="e")
+        self.dugme(s, "Hepsini kapat", lambda: (t.destroy(), self.duzen.isler.put("kapat")), 116, True, DIP).pack(side="right")
+        self.dugme(s, "Vazgeç", t.destroy, 90, zemin=DIP).pack(side="right", padx=round(8 * o))
+        ac()
+
+    def _kapat_sor(self):
+        if self.durak or not any(z["durum"] == "calisiyor" for z in self.ozetler):
+            self.kapat()
+            return
+        o = self.o
+        t, g, ac = self._pencere("Nöbeti kapat", 420)
+        self._metin(g, "Nöbet kapansın mı?", 20, YAZI, True).grid(row=0, column=0, sticky="w")
+        self._metin(g, "Kapatırsan bot durduğunda telefonuna haber gelmez. Pencereyi küçültürsen nöbet sürer.", 14, SOLUK, w=368).grid(row=1, column=0, sticky="w", pady=(round(6 * o), round(18 * o)))
+        s = tk.Frame(g, bg=DIP)
+        s.grid(row=2, column=0, sticky="e")
+        self.dugme(s, "Küçült", lambda: (t.destroy(), self.kok.iconify()), 90, True, DIP).pack(side="right")
+        self.dugme(s, "Kapat", lambda: (t.destroy(), self.kapat()), 90, zemin=DIP).pack(side="right", padx=round(8 * o))
+        ac()
+
+    def kapat(self):
+        """Temiz çıkış"""
+        if self.kok.state() == "normal":
+            self.ayar["konum"] = self.kok.geometry()
+        self.ayar.kaydet()
+        self.kok.withdraw()
+        self.nobetci.dur.set()
+        self.bildirici.kapat()
+        LOG.info("program kapandı")
+        self.kok.destroy()
+
+    def one_gel(self):
+        """Pencereyi öne getir"""
+        self.kok.deiconify()
+        self.kok.lift()
+        self.kok.attributes("-topmost", True)
+        self.kok.after(300, lambda: self.kok.attributes("-topmost", False))
+        self.kok.focus_force()
+
+
+def tek_kopya():
+    """İlk kopyaysa bekleme olayını, değilse None döndür ve ilk kopyayı öne getirt"""
+    k, u = ctypes.WinDLL("kernel32", use_last_error=True), ctypes.windll.user32
+    k.CreateEventW.restype = wintypes.HANDLE
+    k.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
+    k.SetEvent.argtypes = [wintypes.HANDLE]
+    k.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    e = k.CreateEventW(None, False, False, "BalikBotuNobeti_goster")
+    if ctypes.get_last_error() == 183:
+        u.AllowSetForegroundWindow(-1)
+        k.SetEvent(e)
+        return None
+    return k, e
+
+
+def dpi_ayarla():
+    """Ekran ölçeğini Windows'a bırakma, gerçek pikselleri kullan"""
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    except (AttributeError, OSError):
+        ctypes.windll.user32.SetProcessDPIAware()
+
+
+def main():
+    """Programı başlat"""
+    log_kur()
+    dpi_ayarla()
+    tek = tek_kopya()
+    if tek is None:
+        return
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("BalikBotuNobeti")
+    ctk.deactivate_automatic_dpi_awareness()
+    LOG.info("program açıldı, sürüm %s", SURUM)
+    sys.excepthook = lambda *a: LOG.critical("beklenmeyen hata", exc_info=a)
+    threading.excepthook = lambda a: LOG.critical("iş parçacığı hatası", exc_info=(a.exc_type, a.exc_value, a.exc_traceback))
+    a = Arayuz(Ayar.yukle(), Ekran())
+
+    def bekle():
+        while tek[0].WaitForSingleObject(tek[1], 0xFFFFFFFF) == 0:
+            a.gelen.put(("is", a.one_gel))
+    threading.Thread(target=bekle, daemon=True).start()
+    a.kok.mainloop()
+
+
+if __name__ == "__main__":
+    main()

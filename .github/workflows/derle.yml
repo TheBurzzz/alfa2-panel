@@ -1,0 +1,57 @@
+name: Derle ve yayınla
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - '.github/workflows/derle.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  derle:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Sürümü oku
+        id: s
+        shell: python
+        run: |
+          import os, re
+          k = open('src/balik_botu_nobeti.py', encoding='utf-8').read()
+          v = re.search(r'^SURUM = "([^"]+)"', k, re.M).group(1)
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+              f.write(f'surum={v}\n')
+          print('surum', v)
+
+      - name: Paketler
+        run: python -m pip install --upgrade pip pyinstaller customtkinter numpy pillow requests segno
+
+      - name: Derle
+        run: >
+          pyinstaller --noconfirm --clean --onefile --windowed --name "Alfa2 Panel"
+          --icon "src/veri/simge.ico" --version-file "src/surum.txt"
+          --add-data "src/veri;veri"
+          --add-data "src/balik_botu_nobeti.py;kaynak"
+          --add-data "src/simge_yap.py;kaynak"
+          --add-data "src/surum.txt;kaynak"
+          --exclude-module matplotlib --exclude-module scipy --exclude-module pandas
+          --exclude-module IPython --exclude-module numpy.f2py --exclude-module PIL.ImageQt
+          --distpath cikti --workpath yapi --specpath .
+          "src/balik_botu_nobeti.py"
+
+      - name: Yayınla
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.s.outputs.surum }}
+          name: Sürüm ${{ steps.s.outputs.surum }}
+          make_latest: true
+          files: cikti/Alfa2 Panel.exe
