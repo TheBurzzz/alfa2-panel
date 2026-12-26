@@ -28,7 +28,7 @@ import segno
 from numpy.fft import irfft2, rfft2
 from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageTk
 
-SURUM = "4.20"
+SURUM = "4.21"
 UYGULAMA = "Balık Botu Nöbeti"
 NT = os.name == "nt"
 KOK = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
@@ -738,6 +738,13 @@ class DugmeBulucu(SablonBulucu):
 # karakter kutusunda hesaba göre değişen yerler: portre, krallık/lonca, isim, seviye, süre, statlar
 KARAKTER_DEGISKEN = ((18, 12, 76, 50), (88, 12, 170, 45), (46, 59, 155, 71), (40, 80, 155, 93), (75, 100, 155, 114), (30, 122, 155, 210))
 _giris_bulucu = {}
+
+
+def panel_bulucu():
+    """Oyundaki Balık Botu panelini arayan bulucu"""
+    if "panel" not in _giris_bulucu:
+        _giris_bulucu["panel"] = PanelBulucu(Image.open(veri("panel.png")))
+    return _giris_bulucu["panel"]
 
 
 def giris_bulucu(ad):
@@ -1540,8 +1547,6 @@ class Nobetci(threading.Thread):
             if t is None:
                 t = self.takip[ad] = BotTakip(ad, self.ayar, an, self.baslangic + self.SESSIZ)
             o, foto = self.goz.bak(h, time.time(), kilitli)
-            if o.kalan is not None:
-                self.duzen.panelli[h] = an      # panel okunuyorsa oyun açılmış demektir
             if o.ortulu and not kilitli and self.ayar["saydam"]:
                 ortenler.update(self.ekran.ustteki(h, *self.ekran.kutu(h)))
             olaylar += t.isle(o, foto)
@@ -1690,8 +1695,8 @@ class Duzen(threading.Thread):
     def __init__(self, ekran, cikti, ayar):
         super().__init__(daemon=True, name="duzen")
         self.ekran, self.cikti, self.ayar, self.isler = ekran, cikti, ayar, queue.Queue()
-        self.kimlik, self.kapatilan, self.panelli = {}, set(), {}
-        self.iptal = threading.Event()
+        self.kimlik, self.kapatilan = {}, set()
+        self.iptal, self.eylem = threading.Event(), threading.Lock()
         u, k, n = ekran.u, ekran.k, ctypes.WinDLL("ntdll")
         H, B, I = wintypes.HWND, wintypes.BOOL, ctypes.c_int
         for f, don, arg in (
@@ -1811,16 +1816,8 @@ class Duzen(threading.Thread):
         im = e.yakala(h, kutu, True)
         return None if im is None or im.convert("L").getextrema()[1] < 8 else parlak(im)
 
-    def _giris_ekrani(self, h):
-        """Pencerede sunucu seçimi mi karakter seçimi mi duruyor"""
-        g = self._goruntu(h)
-        return next((ad for ad in ("karakter", "sunucu") if g and giris_bulucu(ad).bul(g, esik=.75)), None)
-
-    def _bot_dugmesi(self, h):
-        """Oyundaki Balık Botu düğmesinin içerik alanındaki orta noktası"""
-        g = self._goruntu(h)
-        if g is None:
-            return None
+    def _bot_dugmesi(self, g):
+        """Görüntüdeki Balık Botu düğmesinin orta noktası"""
         b = giris_bulucu("balikbotu")
         r = b.ara(g)
         return (r[0] + b.W * r[2] / 2, r[1] + b.H * r[2] / 2) if r else None
@@ -1858,62 +1855,56 @@ class Duzen(threading.Thread):
         u.keybd_event(vk, sc, 2, 0)
         return True
 
-    def _tur_bas(self, adlar, vk, sc, etiket):
-        """Verilen pencerelerin hepsine sırayla aynı tuşu yolla"""
-        olan = []
-        for ad, h in sorted(self.bul().items(), key=lambda z: dogal(z[0])):
-            if ad not in adlar:
-                continue
-            if self.iptal.is_set():
-                break
-            if self._tus_bas(h, vk, sc):
-                olan.append(ad)
-            else:
-                LOG.warning("%s öne gelmedi, %s gönderilmedi", ad, etiket)
-            time.sleep(1.2)
-        LOG.info("%s: %s", etiket, dizi(olan) if olan else "hiçbiri")
-        return olan
-
     def _giris(self, adlar):
-        """Giriş zinciri: F1 → sunucu seçiminde Bağlan → karakter seçiminde Başla → oyunda Balık Botu düğmesi"""
+        """Her pencere için ayrı bir giriş işçisi başlat, hiçbiri diğerini beklemesin"""
         if not self._uyu(5):
             return
-        olan = self._tur_bas(adlar, 0x70, 0x3B, "F1")
-        if not olan:
-            return
-        self._soyle(f"Giriş kısayoluna basıldı: {dizi(olan)}")
-        kalan, giren, son = {ad: "giris" for ad in olan}, [], time.time() + self.GIRIS
-        while kalan and time.time() < son:
-            if not self._uyu(4):
-                LOG.info("giriş bırakıldı")
+        isler = [threading.Thread(target=self._giris_tek, args=(ad,), daemon=True, name=f"giris-{ad}")
+                 for ad in sorted(adlar, key=dogal)]
+        for t in isler:
+            t.start()
+        for t in isler:
+            t.join()
+
+    def _giris_tek(self, ad):
+        """Bir pencerenin giriş zinciri: her turda önce bak, sonra duruma göre davran"""
+        son, tik, f1 = time.time() + self.GIRIS, 0.0, 0.0
+        while time.time() < son and not self.iptal.is_set():
+            h = self.bul().get(ad)
+            g = self._goruntu(h) if h else None
+            if g is None:
+                if not self._uyu(3):
+                    return
+                continue
+            if panel_bulucu().bul(g, esik=.58):
+                LOG.info("%s: Balık Botu paneli açık, giriş tamam", ad)
+                self._soyle(f"{ad} oyuna girdi", "iyi")
                 return
-            p = self.bul()
-            for ad in sorted(kalan, key=dogal):
-                h = p.get(ad)
-                if h is None:
-                    continue
-                if kalan[ad] == "giris":
-                    ekran = self._giris_ekrani(h)
-                    if ekran and self._tus_bas(h, 0x0D, 0x1C):
-                        LOG.info("%s: %s seçiminde Enter", ad, ekran)
-                        if ekran == "karakter":
-                            kalan[ad] = "bot"
-                    continue
-                if self.panelli.get(h, 0) > time.time() - 15:
-                    giren.append(ad)
-                    del kalan[ad]
-                    LOG.info("%s: Balık Botu paneli açıldı", ad)
-                    continue
-                if kalan[ad] != "bot" and time.time() - kalan[ad] < 12:
-                    continue                    # tıkladık, panelin açılmasını bekliyoruz
-                yer = self._bot_dugmesi(h)
-                if yer and self._tikla(h, *yer):
-                    kalan[ad] = time.time()
-                    LOG.info("%s: Balık Botu düğmesine tıklandı", ad)
-        if giren:
-            self._soyle(f"Oyuna girildi: {dizi(giren)}", "iyi")
-        if kalan:
-            self._soyle(f"Oyuna girilemedi: {dizi(sorted(kalan, key=dogal))}", "uyari")
+            with self.eylem:
+                if self.iptal.is_set():
+                    return
+                if giris_bulucu("sunucu").bul(g, esik=.75):
+                    if self._tus_bas(h, 0x0D, 0x1C):
+                        LOG.info("%s: sunucu seçimi, Bağlan", ad)
+                elif giris_bulucu("karakter").bul(g, esik=.75):
+                    if self._tus_bas(h, 0x0D, 0x1C):
+                        LOG.info("%s: karakter seçimi, Başla", ad)
+                else:
+                    bekliyor = time.time() - tik < 10        # tıkladık, panel açılsın diye bekliyoruz
+                    yer = None if bekliyor else self._bot_dugmesi(g)
+                    if yer:
+                        if self._tikla(h, *yer):
+                            tik = time.time()
+                            LOG.info("%s: Balık Botu düğmesine tıklandı", ad)
+                    elif not bekliyor and time.time() - f1 >= 20:
+                        if self._tus_bas(h, 0x70, 0x3B):
+                            f1 = time.time()
+                            LOG.info("%s: giriş kısayolu (F1)", ad)
+            if not self._uyu(3):
+                return
+        if not self.iptal.is_set():
+            LOG.warning("%s: giriş tamamlanamadı", ad)
+            self._soyle(f"{ad} oyuna giremedi", "uyari")
 
     def _hepsini_kapat(self):
         """Önce oyun pencereleri, hepsi kapanınca Dolphin Anty; hiçbir programı zorla sonlandırmaz"""
