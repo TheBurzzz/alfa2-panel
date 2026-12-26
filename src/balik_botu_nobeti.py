@@ -28,7 +28,7 @@ import segno
 from numpy.fft import irfft2, rfft2
 from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageTk
 
-SURUM = "4.7"
+SURUM = "4.8"
 UYGULAMA = "Balık Botu Nöbeti"
 NT = os.name == "nt"
 KOK = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
@@ -1777,7 +1777,7 @@ class Duzen(threading.Thread):
                 self.ekran.k.SetDllDirectoryW(sys._MEIPASS)
 
     def _hepsini_ac(self):
-        yok = [ad for ad, tamam in (("Firefox IP", self._ac(FIREFOX_YOLU, "https://alfa2.org/")), ("Dolphin Anty", self._ac(DOLPHIN_YOLU))) if not tamam]
+        yok = [ad for ad, tamam in (("Firefox IP", self._ac(FIREFOX_YOLU, "https://play.alfa2.org/")), ("Dolphin Anty", self._ac(DOLPHIN_YOLU))) if not tamam]
         if yok:
             self._soyle(f"{dizi(yok)} açılamadı", "kotu")
         if len(yok) == 2:
