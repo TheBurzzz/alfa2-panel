@@ -28,7 +28,7 @@ import segno
 from numpy.fft import irfft2, rfft2
 from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageTk
 
-SURUM = "4.14"
+SURUM = "4.15"
 UYGULAMA = "Balık Botu Nöbeti"
 NT = os.name == "nt"
 KOK = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
@@ -59,6 +59,7 @@ VARSAYILAN = {
     "uyutma": True,
     "saydam": True,
     "dolphin_oto": True,
+    "oto_giris": True,
     "adlar": {},
     "sessiz": [],
     "konum": "",
@@ -1748,6 +1749,35 @@ class Duzen(threading.Thread):
         while self.ekran.var(h) and time.time() < son:
             time.sleep(.1)
 
+    def _f1_bas(self, h):
+        """Pencereyi öne alıp F1 yolla: sayfadaki giriş kısayoluna basar"""
+        u = self.ekran.u
+        u.keybd_event(0xFC, 0, 0, 0)        # boş tuş: Windows pencereyi öne getirmemize izin versin
+        u.keybd_event(0xFC, 0, 2, 0)
+        u.SetForegroundWindow(u.GetLastActivePopup(h) or h)
+        time.sleep(.4)
+        if u.GetAncestor(u.GetForegroundWindow(), 3) != h:
+            return False
+        u.keybd_event(0x70, 0x3B, 0, 0)     # F1
+        u.keybd_event(0x70, 0x3B, 2, 0)
+        return True
+
+    def _giris(self, adlar):
+        """Yerleşen pencerelerde sayfadaki giriş kısayoluna (F1) bas"""
+        time.sleep(5)
+        olan = []
+        for ad, h in sorted(self.bul().items(), key=lambda z: dogal(z[0])):
+            if ad not in adlar:
+                continue
+            if self._f1_bas(h):
+                olan.append(ad)
+            else:
+                LOG.warning("%s öne gelmedi, F1 gönderilmedi", ad)
+            time.sleep(1.2)
+        LOG.info("giriş kısayolu: %s", dizi(olan) if olan else "hiçbiri")
+        if olan:
+            self._soyle(f"Giriş kısayoluna basıldı: {dizi(olan)}")
+
     def _hepsini_kapat(self):
         """Önce oyun pencereleri, hepsi kapanınca Dolphin Anty; hiçbir programı zorla sonlandırmaz"""
         oyun = self._hepsi()
@@ -1895,6 +1925,8 @@ class Duzen(threading.Thread):
         if len(b["bitti"]) == len(self.HEDEF) or an > b["son"]:
             konan = [ad for ad in self.HEDEF if ad in b["bitti"]]
             self._soyle(f"Yerleştirildi: {dizi(konan)}" if konan else "Pencere açılmadı, beklemeyi bıraktım", "iyi" if konan else "uyari")
+            if konan and self.ayar["oto_giris"]:
+                threading.Thread(target=self._giris, args=(set(konan),), daemon=True, name="giris").start()
             return None
         return b
 
@@ -2483,6 +2515,8 @@ class Arayuz:
         anahtar("Bilgisayar ya da internet giderse haber ver", "kalp", "25 dakika ses çıkmazsa telefonuna mesaj gelir")
         anahtar("Bot durunca bilgisayarda da ses çal", "ses")
         anahtar("Botlar çalışırken bilgisayar uyumasın", "uyutma")
+        anahtar("Pencereler yerleşince hesaba gir", "oto_giris",
+                "Her pencerede sayfadaki giriş kısayoluna F1 ile basar")
         anahtar("Hepsini aç derken Dolphin profillerini de başlat", "dolphin_oto",
                 "Dolphin Anty açıldıktan sonra Alfa 1, 2 ve 3'ü tek tek Start'a basmadan başlatır")
         anahtar("Üstünü kapatan pencereyi saydamlaştır", "saydam",
