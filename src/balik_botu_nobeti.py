@@ -28,7 +28,7 @@ import segno
 from numpy.fft import irfft2, rfft2
 from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageTk
 
-SURUM = "4.18"
+SURUM = "4.19"
 UYGULAMA = "Balık Botu Nöbeti"
 NT = os.name == "nt"
 KOK = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
@@ -152,9 +152,9 @@ class Guncelleme:
                          cwd=tempfile.gettempdir(), env=ortam)
 
 
-def dolphin_hazir(bitis):
+def dolphin_hazir(bitis, iptal):
     """Dolphin Anty'nin yerel API'si cevap verene kadar bekle"""
-    while time.time() < bitis:
+    while time.time() < bitis and not iptal.is_set():
         try:
             requests.get(f"{DOLPHIN_API}/browser_profiles", timeout=4)
             return True
@@ -163,15 +163,18 @@ def dolphin_hazir(bitis):
     return False
 
 
-def dolphin_baslat(kapali):
+def dolphin_baslat(kapali, iptal):
     """Verilen (ad, kimlik) profillerini Dolphin'in yerel API'sinden başlat"""
     if not kapali:
         LOG.info("dolphin: bütün profillerin penceresi zaten açık")
         return 0
-    if not dolphin_hazir(time.time() + 90):
+    if not dolphin_hazir(time.time() + 90, iptal):
         LOG.warning("dolphin: yerel API cevap vermedi, profiller elle başlatılmalı")
         return 0
     for ad, kimlik in kapali:
+        if iptal.is_set():
+            LOG.info("dolphin: açma bırakıldı")
+            return 0
         try:
             c = requests.get(f"{DOLPHIN_API}/browser_profiles/{kimlik}/start", params={"automation": 0}, timeout=180)
             LOG.info("dolphin %s (%s): %s %s", ad, kimlik, c.status_code, c.text[:160].replace("\n", " "))
@@ -716,14 +719,16 @@ class SablonBulucu(PanelBulucu):
         super().__init__(ornek)
 
 
-_sunucu_bulucu = []
+# karakter kutusunda hesaba göre değişen yerler: portre, krallık/lonca, isim, seviye, süre, statlar
+KARAKTER_DEGISKEN = ((18, 12, 76, 50), (88, 12, 170, 45), (46, 59, 155, 71), (40, 80, 155, 93), (75, 100, 155, 114), (30, 122, 155, 210))
+_giris_bulucu = {}
 
 
-def sunucu_bulucu():
-    """Sunucu seçimi ekranını arayan bulucu (ilk istendiğinde kurulur)"""
-    if not _sunucu_bulucu:
-        _sunucu_bulucu.append(SablonBulucu(Image.open(veri("sunucu.png"))))
-    return _sunucu_bulucu[0]
+def giris_bulucu(ad):
+    """Giriş ekranlarını arayan bulucular (ilk istendiğinde kurulur)"""
+    if ad not in _giris_bulucu:
+        _giris_bulucu[ad] = SablonBulucu(Image.open(veri(ad + ".png")), KARAKTER_DEGISKEN if ad == "karakter" else ())
+    return _giris_bulucu[ad]
 
 
 class Goz:
@@ -1669,6 +1674,7 @@ class Duzen(threading.Thread):
         super().__init__(daemon=True, name="duzen")
         self.ekran, self.cikti, self.ayar, self.isler = ekran, cikti, ayar, queue.Queue()
         self.kimlik, self.kapatilan, self.panelli = {}, set(), {}
+        self.iptal = threading.Event()
         u, k, n = ekran.u, ekran.k, ctypes.WinDLL("ntdll")
         H, B, I = wintypes.HWND, wintypes.BOOL, ctypes.c_int
         for f, don, arg in (
@@ -1771,18 +1777,23 @@ class Duzen(threading.Thread):
         while self.ekran.var(h) and time.time() < son:
             time.sleep(.1)
 
-    def _ekran_var(self, h, bulucu):
-        """Pencerede şablonun gösterdiği ekran görünüyor mu"""
+    def _uyu(self, sn):
+        """Verilen süre kadar bekle; iptal gelirse erken dön ve False ver"""
+        return not self.iptal.wait(sn)
+
+    def _giris_ekrani(self, h):
+        """Pencerede sunucu seçimi mi karakter seçimi mi duruyor"""
         e = self.ekran
         if not e.var(h) or e.kucuk(h):
-            return False
+            return None
         kutu = e.kutu(h)
         if kutu[2] < 160 or kutu[3] < 110:
-            return False
+            return None
         im = e.yakala(h, kutu, True)
         if im is None or im.convert("L").getextrema()[1] < 8:
-            return False
-        return bulucu.bul(parlak(im), esik=.75) is not None
+            return None
+        g = parlak(im)
+        return next((ad for ad in ("karakter", "sunucu") if giris_bulucu(ad).bul(g, esik=.75)), None)
 
     def _tus_bas(self, h, vk, sc):
         """Pencereyi öne alıp tek tuş yolla"""
@@ -1803,6 +1814,8 @@ class Duzen(threading.Thread):
         for ad, h in sorted(self.bul().items(), key=lambda z: dogal(z[0])):
             if ad not in adlar:
                 continue
+            if self.iptal.is_set():
+                break
             if self._tus_bas(h, vk, sc):
                 olan.append(ad)
             else:
@@ -1813,33 +1826,33 @@ class Duzen(threading.Thread):
 
     def _giris(self, adlar):
         """F1 ile giriş kısayoluna bas; sunucu seçimi ekranı görününce Bağlan'a, ardından Başla'ya bas"""
-        time.sleep(5)
+        if not self._uyu(5):
+            return
         olan = self._tur_bas(adlar, 0x70, 0x3B, "F1")
         if not olan:
             return
         self._soyle(f"Giriş kısayoluna basıldı: {dizi(olan)}")
-        kalan, giren, son = {ad: None for ad in olan}, [], time.time() + self.GIRIS
+        kalan, giren, son = set(olan), [], time.time() + self.GIRIS
         while kalan and time.time() < son:
-            time.sleep(4)
+            if not self._uyu(4):
+                LOG.info("giriş bırakıldı")
+                return
             p = self.bul()
             for ad in sorted(kalan, key=dogal):
                 h = p.get(ad)
                 if h is None:
                     continue
-                basildi = kalan[ad]
-                if basildi is None:
-                    if self._ekran_var(h, sunucu_bulucu()) and self._tus_bas(h, 0x0D, 0x1C):
-                        kalan[ad] = time.time()
-                        LOG.info("%s: sunucu seçimi göründü, Bağlan", ad)
-                elif time.time() - basildi >= 8:
-                    self._tus_bas(h, 0x0D, 0x1C)    # karakter seçimi: Başla
-                    LOG.info("%s: karakter seçiminde Başla", ad)
+                ekran = self._giris_ekrani(h)
+                if not ekran or not self._tus_bas(h, 0x0D, 0x1C):
+                    continue
+                LOG.info("%s: %s seçiminde Enter", ad, ekran)
+                if ekran == "karakter":
+                    kalan.discard(ad)
                     giren.append(ad)
-                    del kalan[ad]
         if giren:
             self._soyle(f"Oyuna girildi: {dizi(giren)}", "iyi")
         if kalan:
-            self._soyle(f"Giriş ekranı görünmedi: {dizi(sorted(kalan, key=dogal))}", "uyari")
+            self._soyle(f"Oyuna girilemedi: {dizi(sorted(kalan, key=dogal))}", "uyari")
 
     def _hepsini_kapat(self):
         """Önce oyun pencereleri, hepsi kapanınca Dolphin Anty; hiçbir programı zorla sonlandırmaz"""
@@ -1927,9 +1940,10 @@ class Duzen(threading.Thread):
             acik = {ad for ad, _ in self._hepsi()}
             kapali = [(ad, k) for ad, k in sorted(self.HEDEF.items(), key=lambda z: dogal(z[0]))
                       if k.isdigit() and ad not in acik]
-            if not dolphin_baslat(kapali):
+            if not dolphin_baslat(kapali, self.iptal):
                 return
-            time.sleep(6)
+            if not self._uyu(6):
+                return
             for _, h in self._hepsi(True):
                 if not self.ekran.kucuk(h):
                     self.ekran.u.ShowWindow(h, 6)
@@ -2004,8 +2018,10 @@ class Duzen(threading.Thread):
                 istek = None
             try:
                 if istek == "ac":
+                    self.iptal.clear()
                     bekle = self._hepsini_ac()
                 elif istek == "kapat":
+                    self.iptal.set()
                     bekle = None
                     self.cikti.put(("duzen", "Kapatılıyor"))
                     self._hepsini_kapat()
