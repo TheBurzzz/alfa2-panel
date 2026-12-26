@@ -28,7 +28,7 @@ import segno
 from numpy.fft import irfft2, rfft2
 from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageTk
 
-SURUM = "4.26"
+SURUM = "4.27"
 UYGULAMA = "Balık Botu Nöbeti"
 NT = os.name == "nt"
 KOK = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
@@ -60,6 +60,7 @@ VARSAYILAN = {
     "saydam": True,
     "dolphin_oto": True,
     "oto_adim": 3,
+    "giris_sirayla": True,
     "adlar": {},
     "sessiz": [],
     "konum": "",
@@ -1713,6 +1714,7 @@ class Duzen(threading.Thread):
         self.ekran, self.cikti, self.ayar, self.isler = ekran, cikti, ayar, queue.Queue()
         self.kimlik, self.kapatilan = {}, set()
         self.iptal, self.eylem = threading.Event(), threading.Lock()
+        self.sira = threading.Semaphore(1)      # aynı anda tek pencere giriş yapsın
         u, k, n = ekran.u, ekran.k, ctypes.WinDLL("ntdll")
         H, B, I = wintypes.HWND, wintypes.BOOL, ctypes.c_int
         for f, don, arg in (
@@ -1884,38 +1886,52 @@ class Duzen(threading.Thread):
 
     def _giris_tek(self, ad):
         """Bir pencerenin giriş zinciri: her turda önce bak, sonra duruma göre davran"""
-        bas, tik, gir = time.time(), 0.0, 0.0
-        son = bas + self.GIRIS
-        while time.time() < son and time.time() - bas < self.GIRIS_TOPLAM and not self.iptal.is_set():
-            h = self.bul().get(ad)
-            g = self._goruntu(h) if h else None
-            if g is not None:
-                if panel_bulucu().bul(g, esik=.58):
-                    LOG.info("%s: Balık Botu paneli açık, giriş tamam", ad)
-                    self.cikti.put(("adim", ad, None))
-                    self._soyle(f"{ad} oyuna girdi", "iyi")
+        elimde = False
+        try:
+            bas, tik, gir = time.time(), 0.0, 0.0
+            son = bas + self.GIRIS
+            while time.time() < son and time.time() - bas < self.GIRIS_TOPLAM and not self.iptal.is_set():
+                h = self.bul().get(ad)
+                g = self._goruntu(h) if h else None
+                if g is not None:
+                    if panel_bulucu().bul(g, esik=.58):
+                        LOG.info("%s: Balık Botu paneli açık, giriş tamam", ad)
+                        self.cikti.put(("adim", ad, None))
+                        self._soyle(f"{ad} oyuna girdi", "iyi")
+                        return
+                    karar = self._karar(g, time.time() - tik >= 10, time.time() - gir >= 15, self.ayar["oto_adim"])
+                    if karar == "dur":
+                        LOG.info("%s: istenen adıma gelindi", ad)
+                        self.cikti.put(("adim", ad, None))
+                        return
+                    if karar and not elimde and self.ayar["giris_sirayla"]:
+                        elimde = self.sira.acquire(blocking=False)
+                        if not elimde:
+                            self.cikti.put(("adim", ad, "Sırada bekliyor"))
+                            son = time.time() + self.GIRIS       # sıra beklemek süreden saymasın
+                            bas = max(bas, time.time() - self.GIRIS_TOPLAM + self.GIRIS)
+                            karar = None
+                    if karar:
+                        self.cikti.put(("adim", ad, self.ADIM.get(karar, "Oyun yükleniyor")))
+                        with self.eylem:
+                            oldu = self._uygula(ad, h, karar)
+                        if oldu:
+                            son = time.time() + self.GIRIS       # adım atıldı, süre yeniden başlasın
+                            if oldu == "bot":
+                                tik = time.time()
+                            elif oldu == "legal":
+                                gir = time.time()
+                    elif elimde or not self.ayar["giris_sirayla"]:
+                        self.cikti.put(("adim", ad, "Oyun yükleniyor"))
+                if not self._uyu(3):
                     return
-                karar = self._karar(g, time.time() - tik >= 10, time.time() - gir >= 15, self.ayar["oto_adim"])
-                self.cikti.put(("adim", ad, self.ADIM.get(karar, "Oyun yükleniyor")))
-                if karar == "dur":
-                    LOG.info("%s: istenen adıma gelindi", ad)
-                    self.cikti.put(("adim", ad, None))
-                    return
-                if karar:
-                    with self.eylem:
-                        oldu = self._uygula(ad, h, karar)
-                    if oldu:
-                        son = time.time() + self.GIRIS       # adım atıldı, süre yeniden başlasın
-                        if oldu == "bot":
-                            tik = time.time()
-                        elif oldu == "legal":
-                            gir = time.time()
-            if not self._uyu(3):
-                return
-        self.cikti.put(("adim", ad, None))
-        if not self.iptal.is_set():
-            LOG.warning("%s: giriş tamamlanamadı", ad)
-            self._soyle(f"{ad} oyuna giremedi", "uyari")
+            if not self.iptal.is_set():
+                LOG.warning("%s: giriş tamamlanamadı", ad)
+                self._soyle(f"{ad} oyuna giremedi", "uyari")
+        finally:
+            self.cikti.put(("adim", ad, None))
+            if elimde:
+                self.sira.release()
 
     def _karar(self, g, tiklanabilir, girilebilir, adim):
         """Görüntüye bakıp ne yapılacağına karar ver; tanımadığı ekranda hiçbir şey yapmaz.
@@ -2703,6 +2719,8 @@ class Arayuz:
         secim("Hepsini aç nereye kadar gitsin", "oto_adim",
               {"Pencereleri açsın": 0, "Hesaba girsin": 1, "Oyuna girsin": 2, "Balık Botu'nu açsın": 3},
               "Her adımda önce pencereye bakar, tanıdığı ekranı görürse davranır")
+        anahtar("Girişleri sırayla yap", "giris_sirayla",
+                "Aynı anda tek pencere giriş yapıp oyunu yükler, o bitince sıradaki başlar")
         anahtar("Hepsini aç derken Dolphin profillerini de başlat", "dolphin_oto",
                 "Dolphin Anty açıldıktan sonra Alfa 1, 2 ve 3'ü tek tek Start'a basmadan başlatır")
         anahtar("Üstünü kapatan pencereyi saydamlaştır", "saydam",
