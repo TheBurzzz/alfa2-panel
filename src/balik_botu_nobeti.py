@@ -28,7 +28,7 @@ import segno
 from numpy.fft import irfft2, rfft2
 from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageTk
 
-SURUM = "4.24"
+SURUM = "4.25"
 UYGULAMA = "Balık Botu Nöbeti"
 NT = os.name == "nt"
 KOK = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
@@ -725,8 +725,9 @@ class DugmeBulucu(SablonBulucu):
     KABA = 4000
     REF = 951                 # şablonun kesildiği oyun genişliği
 
-    def __init__(self, ornek, aralik=(.75, .9, 1.05, 1.25), degisken=(), esik=.85):
+    def __init__(self, ornek, aralik=(.75, .9, 1.05, 1.25), degisken=(), esik=.85, nokta=None):
         self.aralik, self.esik = aralik, esik
+        self.nokta = nokta or (ornek.size[0] / 2, ornek.size[1] / 2)      # tıklanacak yer
         super().__init__(ornek, degisken)
 
     def ara(self, g, esik=None):
@@ -760,7 +761,8 @@ def giris_bulucu(ad):
             _giris_bulucu[ad] = DugmeBulucu(im)
         elif ad == "legal":
             # kısayolun yazısı hesaba göre değişir: yalnız çerçeve, elmas, F1 rozeti ve × eşleşir
-            _giris_bulucu[ad] = DugmeBulucu(im, (.6, .75, .9, 1.05, 1.25, 1.5), ((22, 2, 142, 35),), .88)
+            # "Kayıtlı Hesaplar" başlığı + kısayol; hesap adı yazısı maskeli, tıklama kısayolun ortasına
+            _giris_bulucu[ad] = DugmeBulucu(im, (.6, .75, .9, 1.05, 1.25, 1.5), ((38, 42, 146, 62),), .80, (111, 51))
         else:
             _giris_bulucu[ad] = SablonBulucu(im, KARAKTER_DEGISKEN if ad == "karakter" else ())
     return _giris_bulucu[ad]
@@ -1702,6 +1704,8 @@ class Duzen(threading.Thread):
     HEDEF = {"Firefox": r"firefox ip\firefox.exe", "Alfa 1": "909167158", "Alfa 2": "909167250", "Alfa 3": "909167323"}
     BEKLE = 600
     GIRIS = 240
+    ADIM = {"sunucu": "Sunucu seçiminde", "karakter": "Karakter seçiminde", "bot": "Oyunda, panel açılıyor",
+            "legal": "Giriş ekranında", "dur": "Hazır", None: "Oyun yükleniyor"}
 
     def __init__(self, ekran, cikti, ayar):
         super().__init__(daemon=True, name="duzen")
@@ -1828,10 +1832,10 @@ class Duzen(threading.Thread):
         return None if im is None or im.convert("L").getextrema()[1] < 8 else parlak(im)
 
     def _yer_bul(self, g, ad):
-        """Görüntüdeki küçük şablonun (düğme, kısayol) orta noktası"""
+        """Görüntüde şablonu bul, tıklanacak noktayı ver"""
         b = giris_bulucu(ad)
         r = b.ara(g)
-        return (r[0] + b.W * r[2] / 2, r[1] + b.H * r[2] / 2) if r else None
+        return (r[0] + b.nokta[0] * r[2], r[1] + b.nokta[1] * r[2]) if r else None
 
     def _tikla(self, h, x, y):
         """Pencereyi öne alıp içerik alanındaki noktaya tıkla, imleci yerine bırak"""
@@ -1886,11 +1890,14 @@ class Duzen(threading.Thread):
             if g is not None:
                 if panel_bulucu().bul(g, esik=.58):
                     LOG.info("%s: Balık Botu paneli açık, giriş tamam", ad)
+                    self.cikti.put(("adim", ad, None))
                     self._soyle(f"{ad} oyuna girdi", "iyi")
                     return
                 karar = self._karar(g, time.time() - tik >= 10, time.time() - gir >= 15, self.ayar["oto_adim"])
+                self.cikti.put(("adim", ad, self.ADIM.get(karar, "Oyun yükleniyor")))
                 if karar == "dur":
                     LOG.info("%s: istenen adıma gelindi", ad)
+                    self.cikti.put(("adim", ad, None))
                     return
                 if karar:
                     with self.eylem:
@@ -1901,6 +1908,7 @@ class Duzen(threading.Thread):
                         gir = time.time()
             if not self._uyu(3):
                 return
+        self.cikti.put(("adim", ad, None))
         if not self.iptal.is_set():
             LOG.warning("%s: giriş tamamlanamadı", ad)
             self._soyle(f"{ad} oyuna giremedi", "uyari")
@@ -2135,6 +2143,7 @@ class Arayuz:
         self.dinleyici = Dinleyici(ayar, lambda: self.nobetci.durum_yolla("Botların şu anki durumu"))
         self.durak, self.ozetler, self.sutun = False, [], {}
         self.sorunlu, self.sallanan, self.son_bakis, self.olay_no = False, {}, 0.0, 0
+        self.adim = {}
         ctk.set_appearance_mode("dark")
         self.kok = k = ctk.CTk(fg_color=DIP)
         self.o = o = max(1.0, k.winfo_fpixels("1i") / 96) if NT else 1.0
@@ -2328,6 +2337,9 @@ class Arayuz:
             metin = DURUM_YAZI[d]
             if sorun and an - z["durum_an"] >= 60:
                 metin += f"\n{sure_yaz(an - z['durum_an'])}"
+            giris = self.adim.get(z["ad"])
+            if giris and an - giris[1] < 12 and d != "calisiyor":
+                metin, renk, sorun = giris[0], SOLUK, False      # oyun açılıyor: hangi adımda olduğunu yaz
             c.itemconfigure(s["durum"], text=metin, fill=renk)
             c.itemconfigure(s["ad"], text=self._ad(z["ad"]))
             c.itemconfigure(s["haber_yer"], window=s["kaldir" if d == "kapandi" else "haber"])
@@ -2399,6 +2411,12 @@ class Arayuz:
                     self._olay(m[1], m[2])
                 elif m[0] == "duzen":
                     self.duz.configure(text=m[1])
+                elif m[0] == "adim":
+                    if m[2]:
+                        self.adim[m[1]] = (m[2], time.time())
+                    else:
+                        self.adim.pop(m[1], None)
+                    yeni = True
                 elif m[0] == "duzen_olay":
                     self.listeye(m[1], m[2])
                 elif m[0] == "telefon":
