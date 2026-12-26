@@ -1,0 +1,86 @@
+name: Dene, derle, yayınla
+
+on:
+  push:
+    paths:
+      - 'src/**'
+      - 'testler/**'
+      - '.github/workflows/derle.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  derle:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Sürümü oku
+        id: s
+        shell: python
+        run: |
+          import os, re
+          k = open('src/balik_botu_nobeti.py', encoding='utf-8').read()
+          v = re.search(r'^SURUM = "([^"]+)"', k, re.M).group(1)
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+              f.write(f'surum={v}\n')
+          print('surum', v)
+
+      - name: Paketler
+        run: python -m pip install --upgrade pip pyinstaller customtkinter numpy pillow requests segno
+
+      - name: Testler
+        run: python testler/test_panel.py
+
+      - name: Derle
+        run: >
+          pyinstaller --noconfirm --clean --onefile --windowed --name "Alfa2 Panel"
+          --icon "src/veri/simge.ico" --version-file "src/surum.txt"
+          --add-data "src/veri;veri"
+          --add-data "src/balik_botu_nobeti.py;kaynak"
+          --add-data "src/simge_yap.py;kaynak"
+          --add-data "src/surum.txt;kaynak"
+          --exclude-module matplotlib --exclude-module scipy --exclude-module pandas
+          --exclude-module IPython --exclude-module numpy.f2py --exclude-module PIL.ImageQt
+          --distpath cikti --workpath yapi --specpath .
+          "src/balik_botu_nobeti.py"
+
+      - name: Derlenen programı açıp dene
+        shell: python
+        run: |
+          import os, subprocess, sys, time
+          kayit = r'C:\alfa2-nobetci\nobet.log'
+          os.makedirs(os.path.dirname(kayit), exist_ok=True)
+          s = subprocess.Popen([os.path.abspath(r'cikti\Alfa2 Panel.exe')])
+          k = ''
+          for _ in range(90):
+              time.sleep(1)
+              if os.path.exists(kayit):
+                  k = open(kayit, encoding='utf-8').read()
+                  if 'yoklama:' in k and 'Nöbet başladı' in k:
+                      break
+          time.sleep(8)
+          k = open(kayit, encoding='utf-8').read() if os.path.exists(kayit) else ''
+          acik = s.poll() is None
+          subprocess.run(['taskkill', '/f', '/t', '/pid', str(s.pid)])
+          print(k)
+          tamam = acik and 'sürüm ${{ steps.s.outputs.surum }}' in k and 'çalışıyor True, kalan 19400, yem 4549, atış 442' in k
+          sys.exit(0 if tamam and 'ERROR' not in k and 'CRITICAL' not in k else 1)
+
+      - name: Yayınla
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.s.outputs.surum }}
+          name: Sürüm ${{ steps.s.outputs.surum }}
+          make_latest: true
+          files: cikti/Alfa2 Panel.exe
