@@ -28,7 +28,7 @@ import segno
 from numpy.fft import irfft2, rfft2
 from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageTk
 
-SURUM = "4.12"
+SURUM = "4.13"
 UYGULAMA = "Balık Botu Nöbeti"
 NT = os.name == "nt"
 KOK = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
@@ -179,10 +179,10 @@ def dolphin_baslat(hedefler):
               if k.isdigit() and not dolphin_calisiyor(k)]
     if not kapali:
         LOG.info("dolphin: bütün profiller zaten açık")
-        return
+        return 0
     if not dolphin_hazir(time.time() + 90):
         LOG.warning("dolphin: yerel API cevap vermedi, profiller elle başlatılmalı")
-        return
+        return 0
     for ad, kimlik in kapali:
         try:
             c = requests.get(f"{DOLPHIN_API}/browser_profiles/{kimlik}/start", params={"automation": 0}, timeout=180)
@@ -190,6 +190,7 @@ def dolphin_baslat(hedefler):
         except Exception as e:
             LOG.warning("dolphin %s başlatılamadı: %s", ad, e)
         time.sleep(3)
+    return len(kapali)
 
 
 def veri(ad):
@@ -1836,9 +1837,22 @@ class Duzen(threading.Thread):
         if len(yok) == 2:
             return None
         if "Dolphin Anty" not in yok and self.ayar["dolphin_oto"]:
-            threading.Thread(target=dolphin_baslat, args=(self.HEDEF,), daemon=True, name="dolphin").start()
+            threading.Thread(target=self._dolphin, daemon=True, name="dolphin").start()
         self._soyle("Pencereler açılıyor, açıldıkça yerine konacak")
         return {"son": time.time() + self.BEKLE, "ilk": {}, "bitti": set()}
+
+    def _dolphin(self):
+        """Profilleri başlat, sonra Dolphin Anty penceresini küçült"""
+        try:
+            if not dolphin_baslat(self.HEDEF):
+                return
+            time.sleep(6)
+            for _, h in self._hepsi(True):
+                if not self.ekran.kucuk(h):
+                    self.ekran.u.ShowWindow(h, 6)
+                    LOG.info("dolphin anty küçültüldü")
+        except Exception:
+            LOG.exception("dolphin başlatma hatası")
 
     def _yerlestir(self):
         p = self.bul()
