@@ -28,7 +28,7 @@ import segno
 from numpy.fft import irfft2, rfft2
 from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageTk
 
-SURUM = "4.11"
+SURUM = "4.12"
 UYGULAMA = "Balık Botu Nöbeti"
 NT = os.name == "nt"
 KOK = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
@@ -153,8 +153,13 @@ class Guncelleme:
 
 
 def dolphin_calisiyor(kimlik):
-    """Profil şu an açık mı (Dolphin açılınca klasörüne pid dosyası koyuyor)"""
-    return os.path.exists(os.path.join(DOLPHIN_PROFIL, kimlik, "pid"))
+    """Profil şu an açık mı: run.json'da son başlatma, son durdurmadan yeniyse açıktır"""
+    yol = os.path.join(DOLPHIN_PROFIL, kimlik)
+    if os.path.isdir(os.path.join(yol, "data_dir")):
+        return True
+    z = _json_oku(os.path.join(yol, "run.json")) or {}
+    basladi, durdu = z.get("startedAt"), z.get("stoppedAt")
+    return isinstance(basladi, (int, float)) and not (isinstance(durdu, (int, float)) and durdu >= basladi)
 
 
 def dolphin_hazir(bitis):
