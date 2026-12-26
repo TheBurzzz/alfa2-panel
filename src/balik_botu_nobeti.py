@@ -28,7 +28,7 @@ import segno
 from numpy.fft import irfft2, rfft2
 from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageTk
 
-SURUM = "4.17"
+SURUM = "4.18"
 UYGULAMA = "Balık Botu Nöbeti"
 NT = os.name == "nt"
 KOK = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
@@ -705,6 +705,25 @@ class Okuma:
     ortulu: bool = False
     ufak: bool = False
     kirmizi: bool = False
+
+
+class SablonBulucu(PanelBulucu):
+    """Herhangi bir şablonu pencerede, yeri ve ölçeği ne olursa olsun arar"""
+
+    def __init__(self, ornek, degisken=()):
+        self.W, self.H = ornek.size
+        self.DEGISKEN = degisken
+        super().__init__(ornek)
+
+
+_sunucu_bulucu = []
+
+
+def sunucu_bulucu():
+    """Sunucu seçimi ekranını arayan bulucu (ilk istendiğinde kurulur)"""
+    if not _sunucu_bulucu:
+        _sunucu_bulucu.append(SablonBulucu(Image.open(veri("sunucu.png"))))
+    return _sunucu_bulucu[0]
 
 
 class Goz:
@@ -1752,6 +1771,19 @@ class Duzen(threading.Thread):
         while self.ekran.var(h) and time.time() < son:
             time.sleep(.1)
 
+    def _ekran_var(self, h, bulucu):
+        """Pencerede şablonun gösterdiği ekran görünüyor mu"""
+        e = self.ekran
+        if not e.var(h) or e.kucuk(h):
+            return False
+        kutu = e.kutu(h)
+        if kutu[2] < 160 or kutu[3] < 110:
+            return False
+        im = e.yakala(h, kutu, True)
+        if im is None or im.convert("L").getextrema()[1] < 8:
+            return False
+        return bulucu.bul(parlak(im), esik=.75) is not None
+
     def _tus_bas(self, h, vk, sc):
         """Pencereyi öne alıp tek tuş yolla"""
         u = self.ekran.u
@@ -1780,31 +1812,34 @@ class Duzen(threading.Thread):
         return olan
 
     def _giris(self, adlar):
-        """F1 ile giriş kısayoluna bas, sonra her pencere oyuna girene kadar Enter'ı tekrarla"""
+        """F1 ile giriş kısayoluna bas; sunucu seçimi ekranı görününce Bağlan'a, ardından Başla'ya bas"""
         time.sleep(5)
         olan = self._tur_bas(adlar, 0x70, 0x3B, "F1")
         if not olan:
             return
         self._soyle(f"Giriş kısayoluna basıldı: {dizi(olan)}")
-        kalan, giren, son = set(olan), [], time.time() + self.GIRIS
+        kalan, giren, son = {ad: None for ad in olan}, [], time.time() + self.GIRIS
         while kalan and time.time() < son:
-            time.sleep(6)
+            time.sleep(4)
             p = self.bul()
             for ad in sorted(kalan, key=dogal):
                 h = p.get(ad)
                 if h is None:
                     continue
-                if self.panelli.get(h, 0) > time.time() - 15:
-                    kalan.discard(ad)
+                basildi = kalan[ad]
+                if basildi is None:
+                    if self._ekran_var(h, sunucu_bulucu()) and self._tus_bas(h, 0x0D, 0x1C):
+                        kalan[ad] = time.time()
+                        LOG.info("%s: sunucu seçimi göründü, Bağlan", ad)
+                elif time.time() - basildi >= 8:
+                    self._tus_bas(h, 0x0D, 0x1C)    # karakter seçimi: Başla
+                    LOG.info("%s: karakter seçiminde Başla", ad)
                     giren.append(ad)
-                    LOG.info("%s oyuna girdi", ad)
-                    continue
-                self._tus_bas(h, 0x0D, 0x1C)    # Bağlan / Başla
-                time.sleep(1.2)
+                    del kalan[ad]
         if giren:
             self._soyle(f"Oyuna girildi: {dizi(giren)}", "iyi")
         if kalan:
-            self._soyle(f"Oyuna girilemedi: {dizi(sorted(kalan, key=dogal))}", "uyari")
+            self._soyle(f"Giriş ekranı görünmedi: {dizi(sorted(kalan, key=dogal))}", "uyari")
 
     def _hepsini_kapat(self):
         """Önce oyun pencereleri, hepsi kapanınca Dolphin Anty; hiçbir programı zorla sonlandırmaz"""
