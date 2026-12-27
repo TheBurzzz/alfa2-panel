@@ -215,7 +215,7 @@ object Baglanti {
         val d = durumOku(j)
         if (taze) {
             val fark = d.an - System.currentTimeMillis() / 1000.0
-            _gorunum.update { it.copy(durum = d, fark = fark) }
+            _gorunum.update { it.copy(durum = d, fark = fark, isBekle = it.isBekle && d.bosta) }       // açılış göründü, ayrıca beklemeye gerek yok
             pcVar()
         } else _gorunum.update { it.copy(durum = d) }
         if (!yeni.has("haberler")) return
