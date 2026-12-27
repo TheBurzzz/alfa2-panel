@@ -10,7 +10,7 @@ import java.util.Locale
 data class Durum(
     val an: Double, val oturum: String, val surum: String, val yeniSurum: String, val ara: Int,
     val durak: Boolean, val kilitli: Boolean, val baslik: String, val alt: String, val renk: String,
-    val pencere: String, val kotaBitis: Double, val vapid: String, val itme: Boolean, val calisan: Int, val hesaplar: List<Hesap>, val olaylar: List<OlaySatiri>, val ayarlar: List<Ayar>,
+    val pencere: String, val kotaBitis: Double, val vapid: String, val itme: Boolean, val calisan: Int, val ekranlar: List<Monitor>, val hesaplar: List<Hesap>, val olaylar: List<OlaySatiri>, val ayarlar: List<Ayar>,
 ) {
     /** İzlenecek bir şey yok: oyunlar kapalı ya da açık olanların günlük süresi dolmuş */
     val bosta get() = calisan == 0 && hesaplar.all { !it.aciliyor && (!it.acik || it.durum == "sure_doldu") }
@@ -30,6 +30,8 @@ data class Hesap(
     val yemYetmez get() = yemBitis != null && sureBitis != null && yemBitis < sureBitis!!
 }
 
+/** Bilgisayara bağlı ekran; kara: siyaha boyanmış */
+data class Monitor(val no: String, val ad: String, val kara: Boolean)
 data class OlaySatiri(val metin: String, val renk: String, val an: Double)
 data class Ayar(val ad: String, val metin: String, val aciklama: String, val secenek: List<Pair<String, Int>>?, val deger: Any?)
 data class Haber(val no: Long, val tur: String, val baslik: String, val metin: String, val onem: Int, val foto: Boolean, val hedef: List<String>)
@@ -51,6 +53,7 @@ fun durumOku(j: JSONObject): Durum {
         j.optDouble("an", 0.0), j.optString("oturum"), j.optString("surum"), j.optString("yeni_surum"), j.optInt("ara", 480),
         j.optBoolean("durak"), j.optBoolean("kilitli"), j.optString("baslik"), j.optString("alt"), j.optString("renk"),
         j.optString("pencere"), j.optDouble("kota_bitis", 0.0), j.optString("vapid"), j.optBoolean("itme"), j.optInt("calisan"),
+        j.optJSONArray("ekranlar").liste { a, i -> a.getJSONObject(i).let { Monitor(it.getString("no"), it.optString("ad"), it.optBoolean("kara")) } },
         j.optJSONArray("hesaplar").liste { a, i ->
             val h = a.getJSONObject(i)
             Hesap(

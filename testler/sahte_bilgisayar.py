@@ -35,9 +35,13 @@ def resim():
 
 def islet(k):
     with open(kayit, "a", encoding="utf-8") as f:
-        f.write(json.dumps({a: k.get(a) for a in ("k", "hedef", "ad", "deger")}) + "\n")
+        f.write(json.dumps({a: k.get(a) for a in ("k", "hedef", "ad", "deger", "ekran")}) + "\n")
     if k["k"] == "ayar":
         d["ayar"][k["ad"]] = k["deger"]
+        ver()
+    if k["k"] == "kara":
+        for e in d["ekranlar"]:
+            e["kara"] = k["deger"] if k["ekran"] in ("hepsi", e["no"]) else e["kara"]
         ver()
     return (True, "", resim()) if k["k"] == "goster" else (True, f"Alındı: {k['k']}")
 
@@ -46,7 +50,7 @@ def ver():
     for h in d["hesaplar"]:
         h["kalan"] -= time.time() - 1 - h["bakildi"]
         h["bakildi"] = time.time() - 1
-    b.durum_ver({k: v for k, v in d.items() if k not in ("ayar_listesi", "olaylar", "haberler")}, d["ayar"])
+    b.durum_ver({k: v for k, v in d.items() if k not in ("ayar_listesi", "olaylar", "haberler")}, [d["ayar"], d["ekranlar"]])
 
 
 def akit():

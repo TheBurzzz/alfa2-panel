@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import com.theburzzz.alfa2panel.Monitor
 import com.theburzzz.alfa2panel.Bilgisayar
 import com.theburzzz.alfa2panel.Durum
 import com.theburzzz.alfa2panel.Gorunum
@@ -96,6 +97,15 @@ private fun pcSaati(g: Gorunum): Double {
     var an by remember { mutableDoubleStateOf(g.pcAn()) }
     LaunchedEffect(g.fark) { while (true) { an = g.pcAn(); delay(1000) } }
     return an
+}
+
+/** Monitör açık kalır, görüntüsü siyah olur; altındaki oyun çalışmaya devam eder */
+@Composable
+private fun SiyahEkran(ekranlar: List<Monitor>, acik: Boolean, degis: (String, Boolean) -> Unit) = Column(Modifier.padding(top = 6.dp)) {
+    Text("Ekranı siyah yap", style = yazi(18, FontWeight.SemiBold))
+    Text("Ekranlar açık kalır, botlar altında çalışır. Bilgisayarda geri açmak için Ctrl+Alt+S.", Modifier.padding(top = 2.dp), style = yazi(14, renk = Soluk))
+    ekranlar.forEach { e -> Satir(e.ad) { Anahtar(e.kara, acik) { degis(e.no, it) } } }
+    if (ekranlar.size > 1) Satir(if (ekranlar.size == 2) "İkisi birden" else "Hepsi birden") { Anahtar(ekranlar.all { it.kara }, acik) { degis("hepsi", it) } }
 }
 
 @Composable
@@ -141,6 +151,7 @@ fun AnaEkran(g: Gorunum, eksik: Eksik, yeniSurum: String?, isler: Isler) {
                     Dugmecik(if (d?.durak == true) "Nöbeti başlat" else "Nöbeti duraklat", Modifier.weight(1f), acik = canli) { isler.komut("nobet", mapOf("deger" to (d?.durak == true))) }
                     Dugmecik("Yerleştir", Modifier.weight(1f), acik = canli) { isler.komut("yerlestir", emptyMap()) }
                 }
+                if (!d?.ekranlar.isNullOrEmpty()) SiyahEkran(d!!.ekranlar, canli) { no, kara -> isler.komut("kara", mapOf("ekran" to no, "deger" to kara)) }
                 if (eksik.bildirim || eksik.pil) Oneri(
                     if (eksik.bildirim) "Bildirim izni kapalı, bot durunca haber veremem." else "Telefon uyurken haberler gecikmesin diye pil kısıtlamasını kaldır.", "İzin ver", isler.izinIste,
                 )

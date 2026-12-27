@@ -25,6 +25,13 @@ def ekran(ad):
     return Image.open(os.path.join(BURA, "ekran", ad + ".png")).convert("RGB")
 
 
+def renkli(im):
+    """Panelin gördüğü biçim: gri görüntü, yanında renklisi"""
+    g = p.parlak(im)
+    g.renkli = im
+    return g
+
+
 def panelli():
     im = ekran("oyun")
     im.paste(Image.open(p.veri("panel.png")).convert("RGB"), (240, 110))
@@ -36,7 +43,7 @@ def duzen_yap(**ayar):
     d = object.__new__(p.Duzen)
     d.cikti, d.ayar = queue.Queue(), {"oto_adim": 4, "giris_sirayla": True, **ayar}
     d.eylem, d.sefer = threading.Lock(), p.Sefer(p.Duzen.HEDEF)
-    d.panel_durum, d.panel_ipucu = {}, set()
+    d.panel_durum, d.panel_ipucu, d.kisa, d.konan, d.vazgec = {}, set(), set(), {}, lambda ad=None: None
     d.dolphin_an, d.dolphin_is, d.kendi_tik = 0.0, None, 0
     return d
 
@@ -72,6 +79,34 @@ class Tanima(unittest.TestCase):
             x, y = d._gor(p.parlak(ekran(ad)), "legal")
             self.assertTrue(40 < x < 160 and 150 < y < 245, (ad, x, y))
 
+    def test_bilgi_pencereleri(self):
+        """Başlık ve çarpı her pencere boyutunda görülerek bulunur"""
+        k = p.kutu_bulucu()
+        for ad, x, y in (("surum", 1331, 165), ("odul", 1451, 316)):
+            im = ekran(ad)
+            for w, h in ((im.width, im.height), (951, 466), (957, 375), (800, 420), (1280, 620)):
+                r = k.bul(im.resize((w, h), Image.LANCZOS)) if abs(w / h - im.width / im.height) < .12 else k.bul(im.resize((w, round(w * im.height / im.width)), Image.LANCZOS))
+                self.assertEqual([z[0] for z in r], [ad], (w, h, r))
+                self.assertAlmostEqual(r[0][1], x * w / 1919, delta=5)
+        r = k.bul(ekran("oyun"))                       # küçük pencereden alınmış gerçek görüntü
+        self.assertEqual(r[0][0], "odul")
+        self.assertTrue(abs(r[0][1] - 779) < 4 and abs(r[0][2] - 142) < 4, r)
+        for ad in ("giris1", "giris2", "sunucu", "karakter", "yukleniyor"):
+            self.assertEqual(k.bul(ekran(ad)), [], ad)
+        self.assertEqual(k.bul(Image.open(p.veri("panel.png")).convert("RGB")), [], "bot panelinin kendi çarpısına basılmamalı")
+
+    def test_dorde_bolme(self):
+        e = [{"no": "a", "ad": "Yan", "yer": (-1920, 0, 0, 1080), "calisma": (-1920, 0, 0, 1040), "ana": False},
+             {"no": "b", "ad": "Odyssey G80SD", "yer": (0, 0, 3840, 2160), "calisma": (0, 0, 3840, 2100), "ana": True}]
+        sec = p.ekranlar.ekran_sec
+        self.assertEqual(sec(e, [])["no"], "a")
+        self.assertEqual(sec(e, [[100, 100, 900, 500]])["no"], "a")      # OLED kendiliğinden seçilmez
+        self.assertEqual(sec(e, [], "b")["no"], "b")
+        self.assertIsNone(sec(e[:1], [], "b"))
+        y = p.ekranlar.dorde_bol(e[0]["calisma"])
+        self.assertEqual(sum(w * h for _, _, w, h in y.values()), 1920 * 1040)
+        self.assertEqual(y["Alfa 2"], [-960, 520, 960, 520])
+
     def test_panel_okuma(self):
         o = p.Goz(None)._oku(panelli(), (240.0, 110.0, 1.0), {"alan": {}}, 0)
         self.assertEqual((o.calisiyor, o.kalan, o.yem, o.atis), (True, 19400, 4549, 442))
@@ -99,15 +134,17 @@ class PanelHali(unittest.TestCase):
 class SahteOyun:
     """Dört pencerelik oyun: her pencere kendi hızında ilerler"""
 
-    def __init__(self, d, bot=False, kalan=21600, yuk=1.0):
+    def __init__(self, d, bot=False, kalan=21600, yuk=1.0, kutular=()):
         self.d, self.tik, self.kilit = d, collections.Counter(), threading.Lock()
         self.adlar = list(p.Duzen.HEDEF)
         self.hal = {i: ("giris" + str(i), 0) for i in PENCERE}
         self.bot, self.kalan, self.yuk = {i: bot for i in PENCERE}, {i: kalan for i in PENCERE}, yuk
+        self.kutu = {i: list(kutular) for i in PENCERE}
         self.resim = {a: p.parlak(ekran(a)) for a in ("giris1", "giris2", "giris3", "giris4", "yukleniyor", "sunucu", "karakter", "oyun")}
         self.resim["panel"] = p.parlak(panelli())
+        self.resim.update({a: renkli(ekran(a).resize((951, 460), Image.LANCZOS)) for a in ("surum", "odul")})
         d.bul = lambda: dict(zip(self.adlar, PENCERE))
-        d._goruntu = lambda h: self.resim[self.ekran(h)]
+        d._goruntu = lambda h: self.resim[self.gorunen(h)]
         d._bosta = lambda sn: True
         d._enter, d._tikla = self.enter, self.tikla
         self.bitti = threading.Event()
@@ -116,6 +153,10 @@ class SahteOyun:
     def ekran(self, h):
         ad, an = self.hal[h]
         return ad if time.time() >= an else "yukleniyor"
+
+    def gorunen(self, h):
+        e = self.ekran(h)
+        return self.kutu[h][0] if e in ("oyun", "panel") and self.kutu[h] else e
 
     def git(self, h, ad, sure):
         self.hal[h] = (ad, time.time() + sure * self.yuk * (1 + h * .3))
@@ -129,7 +170,14 @@ class SahteOyun:
 
     def tikla(self, h, x, y):
         e = self.ekran(h)
-        if e.startswith("giris"):
+        if self.gorunen(h) in ("surum", "odul"):
+            ad = self.gorunen(h)
+            kx, ky = {"surum": (1331, 165), "odul": (1451, 316)}[ad]
+            dogru = abs(x - kx * 951 / 1919) < 6 and abs(y - ky * 460 / 928) < 6
+            self.tik[h, ad if dogru else "yanlis"] += 1
+            if dogru:
+                self.kutu[h].pop(0)
+        elif e.startswith("giris"):
             self.tik[h, "legal"] += 1
             self.git(h, "sunucu", 3)
         elif abs(x - 603) < 40 and abs(y - 363) < 8 and e == "panel":
@@ -143,7 +191,7 @@ class SahteOyun:
     def oku(self):
         while not self.bitti.wait(1.7):
             for h in PENCERE:
-                if self.ekran(h) == "panel":
+                if self.gorunen(h) == "panel":
                     self.kalan[h] -= 2 if self.bot[h] else 0
                     self.d.panel_durum.setdefault(h, collections.deque(maxlen=4)).append((self.bot[h], self.kalan[h], time.time()))
 
@@ -168,6 +216,20 @@ class Acilis(unittest.TestCase):
                 self.assertEqual(o.tik[h, is_], 1, (h, is_, dict(o.tik)))
         self.assertEqual(sum(o.tik.values()), 20, dict(o.tik))
         self.assertFalse(d.sefer.suren)
+
+    def test_bilgi_pencereleri_kapanir(self):
+        """Girişte Sürüm Notları ve arkasındaki ödül penceresi kapanmadan panele geçilmez"""
+        o = SahteOyun(duzen_yap(), kutular=("surum", "odul"))
+        self.assertTrue(o.calistir(), "takıldı")
+        self.assertTrue(all(o.bot.values()), o.bot)
+        for h in PENCERE:
+            self.assertEqual([o.tik[h, a] for a in ("surum", "odul", "yanlis", "dugme", "basla")], [1, 1, 0, 1, 1], dict(o.tik))
+
+    def test_calisan_botun_ustu_acilir(self):
+        o = SahteOyun(duzen_yap(), bot=True, kutular=("surum",))
+        o.hal = {i: ("panel", 0) for i in PENCERE}
+        self.assertTrue(o.calistir())
+        self.assertEqual({a for _, a in o.tik}, {"surum"})
 
     def test_calisan_bota_dokunma(self):
         o = SahteOyun(duzen_yap(), bot=True)

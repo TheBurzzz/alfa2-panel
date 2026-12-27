@@ -44,6 +44,8 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           python testler/test_yonetim.py
           if ($LASTEXITCODE) { exit 1 }
+          python testler/test_ekranlar.py
+          if ($LASTEXITCODE) { exit 1 }
           python testler/test_panel.py
 
       - name: Derle
@@ -53,6 +55,7 @@ jobs:
           --add-data "src/veri;veri"
           --add-data "src/balik_botu_nobeti.py;kaynak"
           --add-data "src/kopru.py;kaynak"
+          --add-data "src/ekranlar.py;kaynak"
           --add-data "src/simge_yap.py;kaynak"
           --add-data "src/surum.txt;kaynak"
           --hidden-import pystray._win32

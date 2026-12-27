@@ -82,7 +82,8 @@ class EkranTest {
         val tam = hepsi.getJSONObject("calisan")
         val canli = JSONObject(tam.toString()).apply { remove("olaylar"); remove("ayar_listesi") }
         val d = durumOku(birlestir(tam, canli))
-        assertEquals(12, d.ayarlar.size)
+        assertEquals(14, d.ayarlar.size)
+        assertEquals(listOf(false, true), d.ekranlar.map { it.kara })
         assertEquals(7, d.olaylar.size)
         assertTrue(d.kalpAcik)
     }

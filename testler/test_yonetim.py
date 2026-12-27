@@ -35,6 +35,8 @@ def panel(an=None, **ek):
         ("Bütün oyun pencereleri kapatıldı", "iyi", 420), ("Pencereler açılıyor, açıldıkça yerine konacak", "yazi", 416), ("Yerleştirildi: Firefox, Alfa 1, Alfa 2 ve Alfa 3", "iyi", 391),
         ("Firefox botu çalışıyor", "iyi", 365), ("Alfa 1 botu çalışıyor", "iyi", 354), ("Alfa 2 botu çalışıyor", "iyi", 336), ("Alfa 3: 512 yem kaldı", "uyari", 20))]
     a._doldur = lambda: None
+    a.karartma = mock.MagicMock()
+    a.karartma.durum.return_value = [("m1", "Yan ekran", False), ("m2", "Odyssey G8", True)]
     a.__dict__.update(ek)
     return a
 
@@ -90,6 +92,106 @@ class Komut(unittest.TestCase):
             self.assertFalse(self.ver(a, "ayar", ad=ad, deger=v)[0], ad)
         self.ver(a, "isim", hesap="Alfa 1", deger="  Ana  ")
         self.assertEqual(a.ayar["adlar"]["Alfa 1"], "Ana")
+
+
+    def test_siyah_ekran(self):
+        a = panel()
+        self.assertEqual(telefona_giden(a)["ekranlar"], [{"no": "m1", "ad": "Yan ekran", "kara": False}, {"no": "m2", "ad": "Odyssey G8", "kara": True}])
+        self.assertTrue(p.Arayuz._komut(a, {"k": "kara", "ekran": "m1", "deger": True})[0])
+        a.karartma.ayarla.assert_called_with("m1", True)
+        self.assertTrue(p.Arayuz._komut(a, {"k": "kara", "ekran": "hepsi", "deger": False})[0])
+        a.karartma.ayarla.assert_called_with("hepsi", False)
+        self.assertFalse(p.Arayuz._komut(a, {"k": "kara", "ekran": "yok", "deger": True})[0])
+
+    def test_dortlu_ayari_hemen_uygulanir(self):
+        a = panel()
+        p.Arayuz._komut(a, {"k": "ayar", "ad": "dortlu", "deger": False})
+        while not a.gelen.empty():
+            a.gelen.get()[1]()
+        self.assertEqual(a.duzen.isler.get_nowait(), "yerlestir")
+
+
+class Toparla(unittest.TestCase):
+    """Gece oyun düşerse panel kendisi geri getirir; kullanıcının kapattığına dokunmaz"""
+
+    def kur(self, durum="panelsiz", bos=float("inf"), onde=False):
+        n = object.__new__(p.Nobetci)
+        n.ayar, n.cikti, n.hedef, n.toparla = p.Ayar(json.loads(json.dumps(p.VARSAYILAN))), queue.Queue(), {"Alfa 1": "Alfa 1"}, {}
+        n.acik, n.duzen = threading.Event(), mock.MagicMock()
+        n.acik.set()
+        n.duzen.isler, n.duzen.acik, n.duzen.sefer.suren, n.duzen.kisa = queue.Queue(), {"Alfa 1"}, set(), set()
+        n.duzen.kullanici_sn.side_effect = lambda: bos
+        n.duzen.onde.return_value = onde
+        t = p.BotTakip("Alfa 1", n.ayar, 0, 0)
+        t.calisti, t.durum, t.durum_an = True, durum, 1000
+        n.takip = {"Alfa 1": t}
+        return n, t
+
+    def isler(self, n):
+        r = []
+        while not n.duzen.isler.empty():
+            r.append(n.duzen.isler.get()[:2])
+        return r
+
+    def test_once_yerinde_sonra_yenileyerek(self):
+        n, t = self.kur()
+        self.assertEqual(n._toparla(1090), [])
+        self.assertEqual(self.isler(n), [("ac", "Alfa 1")])
+        self.assertTrue(t.tut)
+        self.assertEqual(t._haberler(1090), [])
+        n._toparla(1092)
+        self.assertEqual(self.isler(n), [])                      # sonucu bekliyor
+        n._toparla(1110)
+        self.assertEqual(self.isler(n), [("yenile", "Alfa 1")])
+        t.durum = "calisiyor"
+        n._toparla(1200)
+        self.assertFalse(n.toparla)
+        self.assertIn("geri getirildi", [n.cikti.get()[1] for _ in range(2)][1])
+
+    def test_on_dakikada_olmazsa_haber(self):
+        n, t = self.kur()
+        n._toparla(1090)
+        n._toparla(1000 + p.Nobetci.HABER + 5)
+        self.assertFalse(t.tut)
+        self.assertEqual([o.tur for o in t._haberler(1610)], ["alarm"])
+        self.assertTrue(n.toparla)                               # haber verdi ama denemeyi bırakmadı
+        n, t = self.kur()
+        n._toparla(1090)
+        n.takip = {}                                             # pencere hiç açılamadı
+        self.assertEqual([o.tur for o in n._toparla(1000 + p.Nobetci.HABER + 5)], ["alarm"])
+        self.assertEqual(n._toparla(1000 + p.Nobetci.HABER + 9), [])
+
+    def test_donan_sayfa_yenilenir(self):
+        n, _ = self.kur("dondu")
+        n._toparla(1090)
+        self.assertEqual(self.isler(n), [("yenile", "Alfa 1")])
+
+    def test_kullanici_yaptiysa_dokunma(self):
+        for durum, bos, onde in (("kapandi", 5, False), ("durdu", 20, False), ("panelsiz", 3, True)):
+            n, t = self.kur(durum, bos, onde)
+            n._toparla(1090)
+            self.assertFalse(n.toparla, durum)
+            self.assertEqual([o.tur for o in t._haberler(1091)], ["alarm"])
+        n, t = self.kur()
+        t.calisti = False
+        n._toparla(1090)
+        self.assertFalse(n.toparla)
+
+    def test_kapatinca_ve_kapali_ayarda_birak(self):
+        n, t = self.kur()
+        n._toparla(1090)
+        n.birak()
+        self.assertFalse(n.toparla)
+        n, t = self.kur()
+        n.ayar["toparla"] = False
+        n._toparla(1090)
+        self.assertFalse(n.toparla or t.tut)
+
+    def test_duran_botta_pencere_yenilenmez(self):
+        n, _ = self.kur("durdu")
+        for an in range(1100, 1400, 5):
+            n._toparla(an)
+        self.assertEqual(self.isler(n)[:2], [("ac", "Alfa 1")] * 2)
 
 
 class Yonetim(unittest.TestCase):
