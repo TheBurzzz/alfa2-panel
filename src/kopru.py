@@ -2,7 +2,7 @@
 
 Mesajlar herkese açık iki MQTT aktarıcısından geçer. Aktarıcılar yalnızca rastgele bir konu adı ve
 AES-256-GCM ile şifrelenmiş veri görür; anahtar yalnızca bilgisayarda ve eşleşen telefondadır.
-Kanallar: d tam durum, c canlı durum, v bilgisayar var/yok, y yanıt (bilgisayar -> telefon); k komut (telefon -> bilgisayar).
+Kanallar: d tam durum, c canlı durum, v bilgisayar var/yok, y yanıt, i uyandırma (bilgisayar -> telefon); k komut (telefon -> bilgisayar).
 Telefondaki Sifre.kt ve Baglanti.kt aynı kuralları kullanır; birini değiştirirsen ötekini de değiştir.
 """
 import base64
@@ -20,7 +20,10 @@ import time
 import zlib
 
 import paho.mqtt.client as mqtt
+import requests
 from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec, utils
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 LOG = logging.getLogger("nobet")
@@ -65,15 +68,65 @@ class Sifre:
             raise ValueError("mesaj açılamadı") from e
 
 
+def _b64(b):
+    return base64.urlsafe_b64encode(b).decode().rstrip("=")
+
+
+class Itici:
+    """Bağlı olmayan telefonu Google'ın itme sunucusuyla (web push) uyandırır. Hesap gerekmez: adres bu anahtara bağlıdır"""
+
+    SUNUCU = "https://fcm.googleapis.com"
+
+    def __init__(self, ozel):
+        self.ozel = ec.derive_private_key(int(ozel, 16), ec.SECP256R1())
+        self.acik = _b64(self.ozel.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint))
+
+    @staticmethod
+    def uret():
+        """Yeni özel anahtar"""
+        return f"{ec.generate_private_key(ec.SECP256R1()).private_numbers().private_value:064x}"
+
+    @classmethod
+    def adres_gecerli(cls, a):
+        """Yalnız Google'ın itme sunucusuna istek atılır"""
+        return isinstance(a, str) and len(a) < 700 and bool(re.fullmatch(re.escape(cls.SUNUCU) + r"/fcm/send/[A-Za-z0-9:_\-]+", a))
+
+    def _imza(self):
+        g = _b64(b'{"typ":"JWT","alg":"ES256"}') + "." + _b64(json.dumps(
+            {"aud": self.SUNUCU, "exp": int(time.time()) + 6 * 3600, "sub": "https://github.com/TheBurzzz/alfa2-panel"}).encode())
+        r, s = utils.decode_dss_signature(self.ozel.sign(g.encode(), ec.ECDSA(hashes.SHA256())))
+        return g + "." + _b64(r.to_bytes(32, "big") + s.to_bytes(32, "big"))
+
+    def it(self, adres, veri):
+        """HTTP durum kodu; ulaşılamazsa 0"""
+        try:
+            c = requests.post(adres, data=veri, timeout=15, headers={
+                "TTL": "900", "Urgency": "high", "Content-Encoding": "aes128gcm", "Content-Type": "application/octet-stream",
+                "Authorization": f"vapid t={self._imza()}, k={self.acik}"})
+            if not c.ok:
+                LOG.warning("itme cevabı %s: %s", c.status_code, c.text[:200])
+            return c.status_code
+        except requests.RequestException as e:
+            LOG.info("itme yollanamadı: %s", type(e).__name__)
+            return 0
+
+
 class Kopru(threading.Thread):
     """Durumu yayınlar, haberleri yollar, telefondan gelen komutları işletir"""
 
     CANLI, IZLE, SIK, SEYREK = 1.5, 25, 240, 480
     TAZE = 60               # bundan eski komut işletilmez
 
-    def __init__(self, kod, islet, bildir=lambda: None, sunucular=SUNUCULAR, tls=True):
+    ADAY_ARA = (15, 30, 60, 120, 300, 900)
+    ITME_ARA = (0, 20, 60, 300, 900)       # telefon uyanana kadar yeniden dene
+
+    def __init__(self, kod, islet, bildir=lambda: None, sunucular=SUNUCULAR, tls=True, itici=None, itme_adres="", itme_kaydet=lambda a: None):
         super().__init__(daemon=True, name="kopru")
         self.islet, self.bildir, self.sunucular, self.tls = islet, bildir, sunucular, tls
+        self.itici, self.itme_adres, self.itme_kaydet = itici, itme_adres, itme_kaydet
+        self.dinliyor = True            # telefon bağlı değil, uyandırılmayı bekliyor; konuşunca düzelir
+        self.itme_sayi, self.itme_sonra, self.itilen_haber = 0, time.time() + 20, 0
+        self.aday, self.aday_sayi, self.aday_sonra, self.itme_gecersiz = "", 0, 0.0, 0      # henüz denenmemiş itme adresi
         self.oturum = secrets.token_hex(6)
         self.kilit = threading.RLock()
         self.dur = threading.Event()
@@ -126,6 +179,8 @@ class Kopru(threading.Thread):
             time.sleep(.3)
             self._birak()
             self.telefon, self.telefon_an, self.izle_bitis = "", 0.0, 0.0
+            self.itme_adres = self.aday = ""
+            self.itme_kaydet("")
             self.oturum = secrets.token_hex(6)
             self._kur(kod)
         self.bildir()
@@ -207,6 +262,7 @@ class Kopru(threading.Thread):
                 if k is not None:
                     self._komut(k)
                 self._yayinla()
+                self._uyandir()
             except Exception:
                 LOG.exception("köprü hatası")
                 time.sleep(1)
@@ -220,12 +276,44 @@ class Kopru(threading.Thread):
             degisti = self.zorla or self.yeni_imza != self.imza
             if (degisti and an - self.son_tam >= 1) or an - self.son_tam >= ara:
                 haberler = list(self.haberler)
-                if self._yay("d", {**self.durum, "tur": "durum", "an": an, "oturum": self.oturum, "ara": ara, "haberler": haberler, **self.sabit}, qos=1, sakla=True):
+                if self._yay("d", {**self.durum, "tur": "durum", "an": an, "oturum": self.oturum, "ara": ara, "haberler": haberler, **self._itme_bilgi(), **self.sabit}, qos=1, sakla=True):
                     self.imza, self.zorla, self.son_tam, self.giden_no = self.yeni_imza, False, an, self.durum_no
                     self._yeni_fotolar()
             elif an < self.izle_bitis and self.durum_no != self.giden_no and an - self.son_canli >= self.CANLI:
                 self._yay("c", {**self.durum, "tur": "durum", "an": an, "oturum": self.oturum, "ara": ara})
                 self.son_canli, self.giden_no = an, self.durum_no
+
+    def _itme_bilgi(self):
+        return {"vapid": self.itici.acik, "itme": bool(self.itme_adres)} if self.itici else {}
+
+    def _bosta(self):
+        """Telefonun bakacağı bir şey yok; Durum.kt'deki 'bosta' ile aynı"""
+        d = self.durum or {}
+        return not d.get("calisan") and all(not h.get("aciliyor") and (not h.get("acik") or h.get("durum") == "sure_doldu") for h in d.get("hesaplar", ()))
+
+    def _uyandir(self):
+        """Telefon dinlenirken bot başladıysa ya da haber çıktıysa Google üzerinden uyandır"""
+        an = time.time()
+        if self.itici and self.aday and an >= self.aday_sonra and self.aday_sayi < len(self.ADAY_ARA):
+            self.aday_sonra = an + self.ADAY_ARA[self.aday_sayi]
+            self.aday_sayi += 1
+            threading.Thread(target=self.itici.it, args=(self.aday, self.sifre.kapat("i", {"tur": "dene", "an": an})), daemon=True, name="itme").start()
+        if not self.itici or not self.itme_adres or not self.dinliyor or an < self.itme_sonra or self.itme_sayi >= len(self.ITME_ARA):
+            return
+        if self.durum is None or (self._bosta() and self.haber_no <= self.itilen_haber):
+            return
+        self.itme_sayi += 1
+        self.itme_sonra = an + (self.ITME_ARA[self.itme_sayi] if self.itme_sayi < len(self.ITME_ARA) else 0)
+        LOG.info("telefon uyandırılıyor (%s)", self.itme_sayi)
+        threading.Thread(target=self._it, args=(self.itme_adres, self.sifre.kapat("i", {"tur": "uyan", "an": an})), daemon=True, name="itme").start()
+
+    def _it(self, adres, veri):
+        kod = self.itici.it(adres, veri)
+        self.itme_gecersiz = self.itme_gecersiz + 1 if kod in (403, 404, 410) else 0
+        if self.itme_gecersiz >= 3 and adres == self.itme_adres:
+            LOG.info("itme adresi geçersiz olmuş, telefon yenisini verecek")
+            self.itme_adres = ""
+            self.itme_kaydet("")
 
     def _yeni_fotolar(self):
         """Haberin fotoğrafı, haberin kendisinden hemen sonra gider"""
@@ -243,6 +331,9 @@ class Kopru(threading.Thread):
         self.telefon_an, self.telefon = an, str(k.get("telefon") or self.telefon)[:40]
         if yeni:
             self.bildir()
+        if self.dinliyor:
+            LOG.info("telefon bağlandı")
+        self.dinliyor, self.itme_sayi, self.itme_sonra = False, 0, 0.0
         if ad == "merhaba":
             self.zorla = True
             return
@@ -262,6 +353,29 @@ class Kopru(threading.Thread):
         if ad == "aldim":
             self.onaylanan, self.onay_an = int(k.get("no") or 0), an
             self.bildir()
+            return
+        if ad == "dinlen":
+            self.dinliyor, self.itilen_haber = True, self.haber_no
+            self.izle_bitis = 0.0
+            LOG.info("telefon dinlenmeye geçti")
+            self._yay("y", {"tur": "yanit", "id": kim, "ok": True, "mesaj": ""}, qos=1)
+            return
+        if ad == "itme":
+            ok = bool(self.itici) and Itici.adres_gecerli(k.get("adres"))
+            if ok and k["adres"] != self.itme_adres:
+                # Deneme dürtmesi telefona ulaşmadan bu adrese güvenme
+                self.aday, self.aday_sayi, self.aday_sonra = k["adres"], 0, 0.0
+                LOG.info("telefonun itme adresi alındı, deneniyor")
+            self.zorla = ok
+            self._yay("y", {"tur": "yanit", "id": kim, "ok": ok, "mesaj": ""}, qos=1)
+            return
+        if ad == "itme_tamam":
+            if self.aday:
+                self.itme_adres, self.aday, self.itme_gecersiz = self.aday, "", 0
+                self.itme_kaydet(self.itme_adres)
+                self.zorla = True
+                LOG.info("telefon uyandırılabiliyor")
+            self._yay("y", {"tur": "yanit", "id": kim, "ok": bool(self.itme_adres), "mesaj": ""}, qos=1)
             return
         if ad == "haberfoto":
             f = self.fotolar.get(int(k.get("no") or 0))

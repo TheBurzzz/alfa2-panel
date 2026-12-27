@@ -69,8 +69,8 @@ class MainActivity : ComponentActivity() {
             komut = { k, ek -> lifecycleScope.launch { soyle(Baglanti.komut(k, *ek.map { it.key to it.value }.toTypedArray())) } },
             goster = { Baglanti.komut("goster", "hedef" to it) },
             kareOkut = ::kareOkut, esles = ::esles,
-            ayril = { Baglanti.ayril(); NobetServisi.durdur(this); ayarda = false },
-            ayarlar = { ayarda = true }, geri = { ayarda = false }, izinIste = ::izinIste, bildirimAyari = { startActivity(Bildirimler.ayarNiyeti(this)) }, bostaAyari = { startActivity(Bildirimler.bostaNiyeti(this)) },
+            ayril = { Baglanti.ayril(); NobetServisi.durdur(this); ayarda = false; izinBak() },
+            ayarlar = { ayarda = true }, geri = { ayarda = false }, izinIste = ::izinIste, bildirimAyari = { startActivity(Bildirimler.ayarNiyeti(this)) }, gizle = { Baglanti.gizle(it) },
             guncelle = { lifecycleScope.launch { guncelle() } },
         )
         setContent {
@@ -99,14 +99,12 @@ class MainActivity : ComponentActivity() {
 
     private fun esles(kod: String) {
         Baglanti.esles(kod)
-        NobetServisi.baslat(this)
         if (nabiz != null) Baglanti.ekran(true)
     }
 
     override fun onStart() {
         super.onStart()
         izinBak()
-        NobetServisi.baslat(this)
         Baglanti.baslat()
         Baglanti.ekran(true)
         nabiz = lifecycleScope.launch {
@@ -133,7 +131,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun izinBak() {
-        eksik = Eksik(!NotificationManagerCompat.from(this).areNotificationsEnabled(), !getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName), Bildirimler.bostaAcik(this))
+        eksik = Eksik(!NotificationManagerCompat.from(this).areNotificationsEnabled(), !getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName))
     }
 
     @SuppressLint("BatteryLife")

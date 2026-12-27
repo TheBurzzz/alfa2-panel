@@ -55,7 +55,10 @@ def akit():
         time.sleep(2)
 
 
-b = kopru.Kopru(kod, islet)
+ANAHTAR = f"{int.from_bytes(__import__('hashlib').sha256(kod.encode()).digest(), 'big') >> 1:064x}"
+ADRES = kayit + ".itme"
+b = kopru.Kopru(kod, islet, itici=kopru.Itici(ANAHTAR), itme_adres=open(ADRES).read() if os.path.exists(ADRES) else "",
+                itme_kaydet=lambda a: open(ADRES, "w").write(a))
 b.sabit = {"ayar_listesi": d["ayar_listesi"], "olaylar": d["olaylar"]}
 ver()
 b.start()
@@ -64,14 +67,15 @@ for s in sys.stdin:
     p = s.split(maxsplit=5)
     if p and p[0] == "haber":
         b.haber(p[1], p[5].strip(), "Saat 02:00. Deneme metni.", int(p[2]), resim() if p[4] == "1" else None, [] if p[3] == "-" else p[3].replace("_", " ").split(","))
-    elif p and p[0] in ("bosalt", "calistir"):
-        if p[0] == "bosalt":
+    elif p and p[0] in ("bosalt", "kota", "calistir"):
+        if p[0] != "calistir":
             dolu = json.loads(json.dumps(d))
-            d.update(calisan=0, baslik="Oyunlar kapalı", alt="")
+            d.update(calisan=0, baslik="Oyunlar kapalı", alt="", kota_bitis=time.time() + float(p[1]) if p[0] == "kota" else 0)
             for h in d["hesaplar"]:
                 h.update(acik=False, durum="yok", yazi="Kapalı", renk="soluk")
         else:
             d.update(dolu)
+            d["kota_bitis"] = 0
         ver()
         b.zorla = True
     elif p and p[0] == "kapat":

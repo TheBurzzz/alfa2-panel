@@ -17,6 +17,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -26,6 +28,26 @@ class Uygulama : Application() {
         super.onCreate()
         Bildirimler.kanallar(this)
         Baglanti.kur(this)
+        CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
+            Baglanti.gorunum.map { if (it.kod == null) null else Triple(it.kod, it.kip, it.ekran) to it.tik }.distinctUntilChanged().collectLatest { yonet(it?.first?.second ?: return@collectLatest) }
+        }
+    }
+
+    /** Arka planda ne kadar bağlı kalınacağını duruma göre seçer */
+    private suspend fun yonet(kip: Kip) {
+        when (kip) {
+            Kip.IZLE, Kip.SATIRLI -> {
+                Baglanti.uyan()
+                NobetServisi.baslat(this)
+            }
+            Kip.ITMELI, Kip.ARALIKLI, Kip.NADIR -> {
+                // Uyandırılabiliyorsa geç kalan haber telefonu yine uyandırır; değilse son haberler ulaşsın diye bekle
+                val g = Baglanti.gorunum.value
+                delay(if (g.dinleniyor) 4_000 else if (g.itme) 8_000 else 45_000)
+                Baglanti.dinlen()
+                NobetServisi.durdur(this)
+            }
+        }
     }
 }
 
@@ -93,15 +115,33 @@ class NobetServisi : Service() {
 class Uyandirici : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {
         if (!Baglanti.eslesti) return
-        kur(c)
-        NobetServisi.baslat(c)
-        Baglanti.yokla()
+        Baglanti.tik()
+        val kip = Baglanti.gorunum.value.kip
+        val bekle = goAsync()
+        CoroutineScope(Dispatchers.Default).launch {
+            try {
+                if (kip != Kip.IZLE && kip != Kip.SATIRLI) {
+                    kur(c, 15 * 60_000L)
+                    Baglanti.kisaBak()
+                } else {
+                    kur(c)
+                    Baglanti.yokla()
+                    delay(4_000)            // Uygulama.yonet işini bitirsin
+                }
+            } finally {
+                bekle.finish()
+            }
+        }
     }
 
     companion object {
         fun kur(c: Context, sonra: Long = 11 * 60_000L) {
             val p = PendingIntent.getBroadcast(c, 0, Intent(c, Uyandirici::class.java).setAction("yokla"), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-            c.getSystemService(AlarmManager::class.java).setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + sonra, p)
+            val a = c.getSystemService(AlarmManager::class.java)
+            val an = SystemClock.elapsedRealtime() + sonra
+            if (Build.VERSION.SDK_INT < 31 || a.canScheduleExactAlarms()) runCatching { a.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, an, p) }
+                .onFailure { a.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, an, p) }
+            else a.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, an, p)
         }
     }
 }

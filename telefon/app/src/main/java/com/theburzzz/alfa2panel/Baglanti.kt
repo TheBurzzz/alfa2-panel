@@ -7,6 +7,11 @@ import android.os.Build
 import android.os.PowerManager
 import android.util.Log
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -18,12 +23,17 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
+/** Arka planda nasıl bağlı kalınıyor: IZLE bot çalışıyor, hep bağlı; SATIRLI oyunlar kapalı ama satır
+ *  istendiği için hep bağlı; ITMELI bağlı değil, bilgisayar gerekince uyandırır; ARALIKLI uyandırılamıyor, 15 dakikada bir bakılır;
+ *  NADIR günlük süreler dolmuş, gece yarısını bekler */
+enum class Kip { IZLE, SATIRLI, ITMELI, ARALIKLI, NADIR }
+
 enum class Bilgisayar { BILINMIYOR, VAR, YOK, KAPALI, GUNCELLENIYOR }
 
 data class Gorunum(
     val kod: String? = null, val bagli: Boolean = false, val internet: Boolean = true, val pc: Bilgisayar = Bilgisayar.BILINMIYOR,
     val durum: Durum? = null, val fark: Double = 0.0,
-    val uzunYok: Boolean = false,
+    val uzunYok: Boolean = false, val ekran: Boolean = false, val gizle: Boolean = true, val dinleniyor: Boolean = false, val tik: Int = 0,
 ) {
     /** İzlenecek bir şey var mı; yoksa bildirim çubuğundaki satır "Oyunlar kapalıyken" türüne geçer */
     val izleniyor get() = when (pc) {
@@ -31,6 +41,11 @@ data class Gorunum(
         Bilgisayar.KAPALI -> false
         else -> durum?.bosta != true
     }
+    /** Bütün hesapların günlük süresi dolmuş: gece yarısına kadar bakılacak bir şey yok */
+    val kotaBitti get() = !izleniyor && (durum?.kotaBitis ?: 0.0) > pcAn()
+    /** Bilgisayar bu telefonu Google üzerinden uyandırabiliyor mu */
+    val itme get() = durum?.itme == true
+    val kip get() = if (izleniyor) Kip.IZLE else if (kotaBitti) Kip.NADIR else if (!gizle) Kip.SATIRLI else if (itme) Kip.ITMELI else Kip.ARALIKLI
     val canli get() = bagli && pc == Bilgisayar.VAR
     fun pcAn() = System.currentTimeMillis() / 1000.0 + fark
 }
@@ -50,6 +65,7 @@ object Baglanti {
 
     private lateinit var ctx: Context
     private val prefs by lazy { ctx.getSharedPreferences("baglanti", Context.MODE_PRIVATE) }
+    private val tercih by lazy { ctx.getSharedPreferences("tercih", Context.MODE_PRIVATE) }
     private val dosya by lazy { File(ctx.filesDir, "son-durum.json") }
     private val saatci = Executors.newSingleThreadScheduledExecutor()
     private val kilit = Object()
@@ -70,6 +86,8 @@ object Baglanti {
     private var sonGeldi = 0L
     private var arama = 0
     private var yokBas = 0L
+    @Volatile private var bakiyor = false
+    private val acikKal get() = ekranAcik || bakiyor || !_gorunum.value.dinleniyor
 
     private fun simdi() = android.os.SystemClock.elapsedRealtime()
     private val telefonAdi: String by lazy {
@@ -82,6 +100,7 @@ object Baglanti {
         sifre = kod?.let { Sifre(it) }
         sonHam = kod?.let { runCatching { JSONObject(dosya.readText()) }.getOrNull() }
         _gorunum.value = Gorunum(kod = kod, durum = sonHam?.let { runCatching { durumOku(it) }.getOrNull() }, fark = prefs.getFloat("fark", 0f).toDouble())
+        _gorunum.update { it.copy(gizle = tercih.getBoolean("gizle", true), dinleniyor = prefs.getBoolean("dinleniyor", false)) }
         val cm = ctx.getSystemService(ConnectivityManager::class.java)
         _gorunum.update { it.copy(internet = cm.activeNetwork != null) }
         cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
@@ -108,7 +127,7 @@ object Baglanti {
         dosya.delete()
         sonHam = null
         sifre = Sifre(kod)
-        _gorunum.value = Gorunum(kod = kod, internet = _gorunum.value.internet)
+        _gorunum.value = _gorunum.value.let { Gorunum(kod = kod, internet = it.internet, ekran = it.ekran, gizle = it.gizle) }
         pcMesaj = 0
         sira = 0
         mqtt?.kapat()
@@ -121,7 +140,7 @@ object Baglanti {
         prefs.edit().clear().apply()
         dosya.delete()
         sonHam = null
-        _gorunum.value = Gorunum(internet = _gorunum.value.internet)
+        _gorunum.value = _gorunum.value.let { Gorunum(internet = it.internet, ekran = it.ekran, gizle = it.gizle) }
         mqtt?.kapat()
     }
 
@@ -138,7 +157,7 @@ object Baglanti {
         var hata = 0
         while (true) {
             val s = sifre ?: break
-            if (!_gorunum.value.internet) {
+            if (!_gorunum.value.internet || !acikKal) {
                 bekle(600_000)
                 continue
             }
@@ -213,10 +232,14 @@ object Baglanti {
             pcVar()
         } else _gorunum.update { it.copy(durum = d) }
         if (!yeni.has("haberler")) return
-        if (taze) Uyandirici.kur(ctx, (d.ara + 60) * 1000L)        // sıradaki yoklama gelmezse bak; geldikçe ertelenir
+        if (taze && !_gorunum.value.dinleniyor) Uyandirici.kur(ctx, (d.ara + 60) * 1000L)        // sıradaki yoklama gelmezse bak; geldikçe ertelenir
         dosya.writeText(j.toString())
         prefs.edit().putFloat("fark", _gorunum.value.fark.toFloat()).apply()
         haberler(haberleriOku(yeni), d.an)
+        if (taze) {
+            itmeKur(d)
+            if (tamamBekliyor) itmeTamam()
+        }
         if (taze && !ekranAcik && simdi() - sonGeldi > 200_000) {
             sonGeldi = simdi()
             yolla("geldi")
@@ -306,8 +329,118 @@ object Baglanti {
         }
     }
 
+    fun gizle(v: Boolean) {
+        tercih.edit().putBoolean("gizle", v).apply()
+        _gorunum.update { it.copy(gizle = v) }
+    }
+
+    private val is_ = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile private var kaydolAn = 0L
+
+    /** İtme adresini bilgisayara ver. Google bazen adresi yeniler, o yüzden günde bir yeniden sorulur */
+    private fun itmeKur(d: Durum) {
+        if (d.vapid.isEmpty() || (kaydolAn != 0L && simdi() - kaydolAn < (if (d.itme) 24 * 3_600_000L else 180_000L))) return
+        kaydolAn = simdi()
+        is_.launch {
+            // Bilgisayar eski adresi geçersiz bulduysa ya da anahtar değiştiyse yeni kimlikle baştan al
+            var kimlik = prefs.getString("itme_kimlik", null)
+            if (kimlik == null || prefs.getString("itme_vapid", null) != d.vapid || (!d.itme && prefs.getBoolean("itme_tamam", false))) kimlik = UUID.randomUUID().toString()
+            val a = Itme.kaydol(ctx, d.vapid, kimlik)
+            if (a == null) {
+                kaydolAn = simdi() - 150_000L           // yarım dakika sonra yeniden dene
+                return@launch
+            }
+            prefs.edit().putString("itme_kimlik", kimlik).putString("itme_vapid", d.vapid).putBoolean("itme_tamam", d.itme).apply()
+            if (komut("itme", "adres" to a).ok) Log.i(ETIKET, "itme adresi bilgisayara verildi")
+        }
+    }
+
+    fun itmeYenile() { kaydolAn = 0 }
+
+    @Volatile private var tamamBekliyor = false
+
+    /** Deneme dürtmesi ulaştı: bilgisayar bundan sonra bu yola güvenebilir */
+    private fun itmeTamam() {
+        is_.launch {
+            if (_gorunum.value.canli && komut("itme_tamam").ok) {
+                tamamBekliyor = false
+                Log.i(ETIKET, "uyandırma yolu çalışıyor")
+                prefs.edit().putBoolean("itme_tamam", true).apply()
+            }
+        }
+    }
+
+    /** Bilgisayar dürttü: bağlan, ne olduğuna bak; bot başlamışsa bağlı kalınır */
+    suspend fun itildi(veri: ByteArray) {
+        val (j, _) = sifre?.ac("i", veri) ?: return
+        Log.i(ETIKET, "bilgisayar dürttü: ${j.optString("tur")}")
+        if (j.optString("tur") == "dene") tamamBekliyor = true
+        if (_gorunum.value.dinleniyor) kisaBak()
+        else if (tamamBekliyor) itmeTamam()
+        else yokla()
+    }
+
+    /** Saat ilerledi: gece yarısı geçmiş olabilir */
+    fun tik() = _gorunum.update { it.copy(tik = it.tik + 1) }
+
+    private fun dinlenmeArasi(): Long {
+        val g = _gorunum.value
+        if (g.kip == Kip.ARALIKLI) return 15 * 60_000L
+        val enCok = if (g.itme) 6 * 3_600_000L else 2 * 3_600_000L          // uyandırılabiliyorsa bu yalnız emniyet
+        return if (g.kotaBitti) ((g.durum!!.kotaBitis - g.pcAn() + 45) * 1000).toLong().coerceIn(30_000L, enCok) else enCok
+    }
+
+    /** Sürekli bağlı kalmaya gerek yok: bağlantıyı bırak, ara sıra kısaca bak */
+    suspend fun dinlen() {
+        if (sifre == null) return
+        if (!ekranAcik) dinlenDe()
+        val ara = dinlenmeArasi()
+        Log.i(ETIKET, "dinleniyor (${_gorunum.value.kip}, ${ara / 1000} sn sonra bakılacak)")
+        prefs.edit().putBoolean("dinleniyor", true).apply()
+        _gorunum.update { it.copy(dinleniyor = true) }
+        Uyandirici.kur(ctx, ara)
+        if (!acikKal) mqtt?.kapat()
+    }
+
+    /** Bilgisayar bilsin: artık bağlı değilim, gerekirse uyandır */
+    private suspend fun dinlenDe() {
+        if (_gorunum.value.canli) komut("dinlen")
+    }
+
+    fun uyan() {
+        if (_gorunum.value.dinleniyor) {
+            Log.i(ETIKET, "uyandı (${_gorunum.value.kip})")
+            prefs.edit().putBoolean("dinleniyor", false).apply()
+            _gorunum.update { it.copy(dinleniyor = false) }
+            Uyandirici.kur(ctx)
+        }
+        baslat()
+        if (mqtt == null) uyandir()
+    }
+
+    /** Dinlenirken kısa bakış: bot bu arada başlamışsa uyanılır, kaçan haber varsa gösterilir */
+    suspend fun kisaBak() {
+        if (ekranAcik) return
+        uyanik.acquire(40_000)
+        bakiyor = true
+        val once = pcMesaj
+        _gorunum.update { it.copy(pc = Bilgisayar.BILINMIYOR) }
+        baslat()
+        uyandir()
+        withTimeoutOrNull(27_000) { while (pcMesaj == once && _gorunum.value.pc.let { it != Bilgisayar.YOK && it != Bilgisayar.KAPALI }) delay(250) }
+        delay(1500)
+        if (_gorunum.value.dinleniyor && !ekranAcik) dinlenDe()
+        bakiyor = false
+        if (!acikKal) {
+            Uyandirici.kur(ctx, dinlenmeArasi())
+            mqtt?.kapat()
+        }
+    }
+
     fun ekran(acik: Boolean) {
         ekranAcik = acik
+        _gorunum.update { it.copy(ekran = acik) }
+        if (acik) baslat()
         if (acik) {
             if (mqtt == null) uyandir()
             izleYolla()

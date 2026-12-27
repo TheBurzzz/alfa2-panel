@@ -86,10 +86,10 @@ class Isler(
     val komut: (String, Map<String, Any?>) -> Unit = { _, _ -> },
     val goster: suspend (String) -> Yanit = { Yanit(false, "") },
     val kareOkut: () -> Unit = {}, val esles: (String) -> Unit = {}, val ayril: () -> Unit = {}, val ayarlar: () -> Unit = {}, val geri: () -> Unit = {},
-    val izinIste: () -> Unit = {}, val bildirimAyari: () -> Unit = {}, val bostaAyari: () -> Unit = {}, val guncelle: () -> Unit = {},
+    val izinIste: () -> Unit = {}, val bildirimAyari: () -> Unit = {}, val gizle: (Boolean) -> Unit = {}, val guncelle: () -> Unit = {},
 )
 
-data class Eksik(val bildirim: Boolean = false, val pil: Boolean = false, val bostaSatiri: Boolean = true)
+data class Eksik(val bildirim: Boolean = false, val pil: Boolean = false)
 
 @Composable
 private fun pcSaati(g: Gorunum): Double {
@@ -173,6 +173,7 @@ private fun altYazi(g: Gorunum, d: Durum?, an: Double): String = when {
     d == null -> "Bilgisayarda Alfa2 Panel açık olmalı."
     !g.canli || d.calisan == 0 || d.renk == "kotu" || d.durak -> d.alt.takeIf { g.canli || !it.startsWith("Son bakış") } ?: "Aşağıdakiler son bilinen durum."
     !d.alt.startsWith("Son bakış") -> d.alt
+    g.kotaBitti -> d.alt
     else -> d.hesaplar.mapNotNull { it.sureBitis }.minOrNull()?.takeIf { it > an }?.let { "İlk biten ${saat(it)}, ${sureYaz((it - an).toInt())} sonra." } ?: d.alt
 }
 
@@ -312,7 +313,11 @@ fun AyarEkrani(g: Gorunum, eksik: Eksik, surum: String, guncelleme: String, isle
             Bolum("Telefon")
             Satir("Deneme bildirimi", "Botların durumu fotoğrafıyla gelir") { Dugmecik("Gönder", acik = g.canli) { isler.komut("deneme", emptyMap()) } }
             Satir("Bildirim sesleri", if (eksik.bildirim) "Bildirim izni kapalı" else "Her haber türünün sesi ayrı seçilir") { Dugmecik("Aç", tik = isler.bildirimAyari) }
-            Satir("Oyunlar kapalıyken durum satırı", if (eksik.bostaSatiri) "Görünmesin istersen kapat, bağlantı ve haberler sürer" else "Gizli, bağlantı ve haberler sürüyor") { Dugmecik(if (eksik.bostaSatiri) "Gizle" else "Göster", tik = isler.bostaAyari) }
+            Satir(
+                "Oyunlar kapalı bildirimini gösterme",
+                if (!g.gizle) "Şu an sessiz bir satır olarak duruyor" else if (g.itme) "Satır görünmez, bot başlayınca bilgisayar telefonu uyandırır"
+                else "Bilgisayar telefonu henüz uyandıramıyor, oyunlar kapalıyken 15 dakikada bir bakılır",
+            ) { Anahtar(g.gizle) { isler.gizle(it) } }
             if (eksik.pil) Satir("Pil kısıtlaması", "Telefon uyurken haberler gecikebilir") { Dugmecik("Kaldır", tik = isler.izinIste) }
             Satir("Uygulama $surum", guncelleme) { Dugmecik("Güncelle", tik = isler.guncelle) }
             Satir("Eşleşme", "Bu telefonun bilgisayarla bağını koparır") { Dugmecik("Ayır", tehlike = true) { ayril = true } }

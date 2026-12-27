@@ -187,6 +187,33 @@ class Simge(unittest.TestCase):
         self.assertEqual(adim, ["withdrawn", ("normal", 4), ("withdrawn", True)])
 
 
+class Kota(unittest.TestCase):
+    def test_gun_ve_yenilenme(self):
+        an = time.mktime((2026, 12, 27, 16, 20, 0, 0, 0, -1))
+        dolu = dict.fromkeys(p.Duzen.HEDEF, "2026-12-27")
+        self.assertEqual(p.kota_bitis(dolu, an), time.mktime((2026, 12, 28, 0, 0, 0, 0, 0, -1)))
+        self.assertEqual(p.kota_bitis(dolu, an + 8 * 3600), 0)
+        self.assertEqual(p.kota_bitis({**dolu, "Alfa 2": "2026-12-26"}, an), 0)
+        self.assertEqual(p.kota_bitis({}, an), 0)
+
+    def test_dolunca_yazilir_yenilenince_silinir(self):
+        n = object.__new__(p.Nobetci)
+        n.ayar, n.cikti, n.hedef = p.Ayar({"kota": {}}), queue.Queue(), {"Balıkçı": "Firefox"}
+        n.ayar.kaydet = lambda: None
+        t = mock.Mock(durum="sure_doldu", kalan=0, durum_an=time.mktime((2026, 12, 27, 23, 50, 0, 0, 0, -1)))
+        n.takip = {"Balıkçı": t}
+
+        def tur():
+            n._kota_isle()
+            m = n.cikti.qsize()
+            while not n.cikti.empty():
+                n.cikti.get()[1]()
+            return m
+        self.assertEqual((tur(), tur(), n.ayar["kota"]), (1, 0, {"Firefox": "2026-12-27"}))
+        t.durum, t.kalan = "calisiyor", 21000
+        self.assertEqual((tur(), n.ayar["kota"]), (1, {}))
+
+
 class Haber(unittest.TestCase):
     def test_sure_uyarisi_bir_kez(self):
         """Bir anlık yanlış okuma 'süre bitiyor' haberini yeniden göndermez, gece yenilenen süre gönderir"""

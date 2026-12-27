@@ -10,7 +10,7 @@ import java.util.Locale
 data class Durum(
     val an: Double, val oturum: String, val surum: String, val yeniSurum: String, val ara: Int,
     val durak: Boolean, val kilitli: Boolean, val baslik: String, val alt: String, val renk: String,
-    val pencere: String, val calisan: Int, val hesaplar: List<Hesap>, val olaylar: List<OlaySatiri>, val ayarlar: List<Ayar>,
+    val pencere: String, val kotaBitis: Double, val vapid: String, val itme: Boolean, val calisan: Int, val hesaplar: List<Hesap>, val olaylar: List<OlaySatiri>, val ayarlar: List<Ayar>,
 ) {
     /** İzlenecek bir şey yok: oyunlar kapalı ya da açık olanların günlük süresi dolmuş */
     val bosta get() = calisan == 0 && hesaplar.all { !it.aciliyor && (!it.acik || it.durum == "sure_doldu") }
@@ -40,7 +40,7 @@ private fun JSONObject.sayi(ad: String): Double? = if (isNull(ad)) null else opt
 /** Canlı mesajda olmayan alanları (olay listesi, ayar listesi) son tam mesajdan tamamla */
 fun birlestir(eski: JSONObject?, yeni: JSONObject): JSONObject {
     if (eski == null) return yeni
-    for (k in listOf("olaylar", "ayar_listesi", "haberler")) if (!yeni.has(k) && eski.has(k)) yeni.put(k, eski.get(k))
+    for (k in listOf("olaylar", "ayar_listesi", "haberler", "vapid", "itme")) if (!yeni.has(k) && eski.has(k)) yeni.put(k, eski.get(k))
     return yeni
 }
 
@@ -50,7 +50,7 @@ fun durumOku(j: JSONObject): Durum {
     return Durum(
         j.optDouble("an", 0.0), j.optString("oturum"), j.optString("surum"), j.optString("yeni_surum"), j.optInt("ara", 480),
         j.optBoolean("durak"), j.optBoolean("kilitli"), j.optString("baslik"), j.optString("alt"), j.optString("renk"),
-        j.optString("pencere"), j.optInt("calisan"),
+        j.optString("pencere"), j.optDouble("kota_bitis", 0.0), j.optString("vapid"), j.optBoolean("itme"), j.optInt("calisan"),
         j.optJSONArray("hesaplar").liste { a, i ->
             val h = a.getJSONObject(i)
             Hesap(

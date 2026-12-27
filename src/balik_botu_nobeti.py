@@ -30,7 +30,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageTk
 
 import kopru
 
-SURUM = "6.2"
+SURUM = "6.3"
 UYGULAMA = "Balık Botu Nöbeti"
 NT = os.name == "nt"
 KOK = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
@@ -66,6 +66,9 @@ VARSAYILAN = {
     "giris_sirayla": True,
     "adlar": {},
     "sessiz": [],
+    "kota": {},
+    "itme_anahtar": "",
+    "itme_adres": "",
     "konum": "",
     "baslik_anahtari": "alfa",
 }
@@ -241,7 +244,9 @@ class Ayar(dict):
             if okunan.get("uyutma") is False and "uyanik" not in okunan:
                 a["uyanik"] = 0
         if not kopru.kod_gecerli(a["kod"]):
-            a["kod"], a["telefon"] = kopru.kod_uret(), ""
+            a["kod"], a["telefon"], a["itme_adres"] = kopru.kod_uret(), "", ""
+        if not a["itme_anahtar"]:
+            a["itme_anahtar"], a["itme_adres"] = kopru.Itici.uret(), ""
         a.kaydet()
         return a
 
@@ -280,6 +285,14 @@ def acilis_kaydi(acik, komut=None, ad="Alfa2 Panel"):
                 LOG.info("Windows açılışından çıkarıldı")
     except OSError as e:
         LOG.warning("Windows açılış kaydı yazılamadı: %s", e)
+
+
+def kota_bitis(kota, an):
+    """Bütün hesapların bugünkü süresi dolduysa yenileneceği an (gece yarısı), yoksa 0"""
+    t = time.localtime(an)
+    if any(kota.get(ad) != time.strftime("%Y-%m-%d", t) for ad in Duzen.HEDEF):
+        return 0
+    return time.mktime((t.tm_year, t.tm_mon, t.tm_mday + 1, 0, 0, 0, 0, 0, -1))
 
 
 def _json_oku(yol):
@@ -1499,8 +1512,30 @@ class Nobetci(threading.Thread):
                     self.takip.pop(ad)
                 else:
                     olaylar += t.isle(Okuma(time.time(), "yok"))
+        self._kota_isle()
         self._yay(olaylar)
         self.takip = collections.OrderedDict(sorted(self.takip.items(), key=lambda k: dogal(k[0])))
+
+    def _kota_isle(self):
+        """Hangi hesabın günlük süresi hangi gün doldu; pencere kapansa da hatırlanır"""
+        for ad, t in self.takip.items():
+            kim, k = self.hedef.get(ad), self.ayar["kota"]
+            if kim not in Duzen.HEDEF:
+                continue
+            if t.durum == "sure_doldu":
+                # Dolduğu an yazılır: gece yarısından sonra ekranda kalan eski yazı yeni güne sayılmaz
+                gun = time.strftime("%Y-%m-%d", time.localtime(t.durum_an))
+                if k.get(kim, "") < gun:
+                    self._kota_yaz(kim, gun)
+            elif t.durum == "calisiyor" and (t.kalan or 0) > 120 and kim in k:
+                self._kota_yaz(kim, None)
+
+    def _kota_yaz(self, kim, gun):
+        def yaz():
+            k = {**self.ayar["kota"], kim: gun}
+            self.ayar["kota"] = {a: v for a, v in k.items() if v}
+            self.ayar.kaydet()
+        self.cikti.put(("is", yaz))
 
     def _yay(self, olaylar):
         grup = collections.OrderedDict()
@@ -2347,7 +2382,9 @@ class Arayuz:
         self.ayar, self.ekran = ayar, ekran
         self.tepsi = None
         self.gelen = queue.Queue()
-        self.telefon = kopru.Kopru(ayar["kod"], self._komut, lambda: self.gelen.put(("telefon",)))
+        self.telefon = kopru.Kopru(ayar["kod"], self._komut, lambda: self.gelen.put(("telefon",)),
+                                   itici=kopru.Itici(ayar["itme_anahtar"]) if ayar["itme_anahtar"] else None, itme_adres=ayar["itme_adres"],
+                                   itme_kaydet=lambda adres: self.gelen.put(("is", lambda: (ayar.update(itme_adres=adres), ayar.kaydet()))))
         self.telefon.telefon = ayar["telefon"]
         self.telefon.sabit = {"ayar_listesi": [
             {"ad": ad, "metin": m, "aciklama": a, "secenek": [list(s) for s in sec] if sec else None} for ad, m, a, sec in AYARLAR], "olaylar": []}
@@ -2618,7 +2655,8 @@ class Arayuz:
             b, a = "Nöbet duraklatıldı", "Bot durursa telefonuna haber gelmez."
         elif not z:
             if self.son_bakis and not self.duzen.acik:
-                b, a = "Oyunlar kapalı", "Hepsini aç dersen dört pencere açılır."
+                b, a = ("Bugünkü süreler doldu", "Süre gece yarısı yenilenir.") if kota_bitis(self.ayar["kota"], an) else (
+                    "Oyunlar kapalı", "Hepsini aç dersen dört pencere açılır.")
             else:
                 b, a = "Oyun penceresi bulunamadı" if self.son_bakis else "Pencerelere bakılıyor", "Oyundaki Balık Botu paneli aranıyor."
         elif len(sorun) == 1:
@@ -2751,11 +2789,11 @@ class Arayuz:
         if any(h.get("aciliyor") for h in hesaplar) and not self.durak and renk != "kotu":
             b, alt = "Oyunlar açılıyor", self.duzen_su
         kilitli = self.ekran.kilitli()
-        ayar = {ad: a[ad] for ad, *_ in AYARLAR}
-        durum = {"surum": SURUM, "yeni_surum": self.yeni_surum, "durak": self.durak, "kilitli": kilitli, "baslik": b, "alt": alt, "renk": renk,
+        ayar, kota = {ad: a[ad] for ad, *_ in AYARLAR}, kota_bitis(a["kota"], an)
+        durum = {"kota_bitis": kota, "surum": SURUM, "yeni_surum": self.yeni_surum, "durak": self.durak, "kilitli": kilitli, "baslik": b, "alt": alt, "renk": renk,
                  "pencere": self.duzen_su, "calisan": 0 if self.durak else sum(h["durum"] == "calisiyor" for h in hesaplar),
                  "hesaplar": hesaplar, "ayar": ayar, "son_olaylar": list(self.gecmis)[-8:]}
-        self.telefon.durum_ver(durum, [self.durak, kilitli, self.yeni_surum, ayar, [(h["gorunen"], h["durum"], h["acik"], h["sessiz"]) for h in hesaplar]])
+        self.telefon.durum_ver(durum, [self.durak, kilitli, kota, self.yeni_surum, ayar, [(h["gorunen"], h["durum"], h["acik"], h["sessiz"]) for h in hesaplar]])
 
     def _komut(self, k):
         """Telefondan gelen komutu işle: (oldu mu, telefonda yazacak cümle[, fotoğraf]). Köprünün iş parçacığında çalışır"""
@@ -2888,8 +2926,10 @@ class Arayuz:
             yazi, renk = "Bağlı telefon yok, haber gitmez", UYARI
         elif not t.bagli:
             yazi, renk = "İnternet yok, gelince bağlanacak", KOTU
-        elif not t.telefon_an:
+        elif not t.telefon_an and not (t.dinliyor and t.itme_adres):
             yazi, renk = f"{t.telefon} bekleniyor", SOLUK
+        elif t.dinliyor and t.itme_adres:
+            yazi, renk = f"{t.telefon} hazır, gerekince uyandırılacak", YAZI
         elif an - t.telefon_an > 2 * t.SEYREK + 60:
             yazi, renk = f"{t.telefon} {sure_yaz(an - t.telefon_an)} önce görüldü", UYARI
         else:

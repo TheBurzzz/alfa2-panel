@@ -152,6 +152,46 @@ class Bag(unittest.TestCase):
         time.sleep(.5)
         self.assertNotIn("koptu", [g[1].get("tur") for g in t.gelen])
 
+    def test_uyandirma(self):
+        """Dinlenen telefon bot başlayınca ve haber çıkınca uyandırılır, bağlıyken ve boştayken uyandırılmaz"""
+        self.k.kapat()
+        itilen, kayit = [], []
+        i = kopru.Itici(kopru.Itici.uret())
+        i.it = lambda adres, veri: itilen.append(kopru.Sifre(KOD).ac("i", veri)[0]["tur"]) or 201
+        bos = {"calisan": 0, "hesaplar": [{"acik": False, "durum": "yok"}, {"acik": True, "durum": "sure_doldu"}]}
+        self.k = k = kopru.Kopru(KOD, self.islet, sunucular=[("127.0.0.1", self.ak[0].kapi)], tls=False, itici=i, itme_kaydet=kayit.append)
+        k.itme_sonra = 0
+        k.durum_ver(bos, 1)
+        k.start()
+        t = Telefon(self.ak[0].kapi)
+        d = t.bekle(lambda g: g[0] == "d" and g[1].get("vapid"))[1]
+        self.assertEqual((d["vapid"], d["itme"]), (i.acik, False))
+        self.assertFalse(t.yanit(t.yolla("itme", adres="https://kotu.example/fcm/send/x"))[1]["ok"])
+        adres = "https://fcm.googleapis.com/fcm/send/abc:APA91_x-y"
+        self.assertTrue(t.yanit(t.yolla("itme", adres=adres))[1]["ok"])
+        self.assertEqual(kayit, [])                 # deneme dürtmesi ulaşmadan güvenilmez
+        t.bekle(lambda g: itilen == ["dene"])
+        self.assertTrue(t.yanit(t.yolla("itme_tamam"))[1]["ok"])
+        self.assertEqual(kayit, [adres])
+        itilen.clear()
+        k.durum_ver({**bos, "calisan": 1}, 2)
+        time.sleep(1)
+        self.assertEqual(itilen, [])                # bağlı: uyandırmaya gerek yok
+        k.durum_ver(bos, 3)
+        t.yanit(t.yolla("dinlen"))
+        time.sleep(1)
+        self.assertEqual(itilen, [])                # boşta: rahatsız etme
+        k.durum_ver({**bos, "calisan": 1}, 4)
+        time.sleep(1)
+        self.assertEqual(itilen, ["uyan"])          # bir kez; sıradaki 20 sn sonra
+        t.yolla("merhaba")
+        k.durum_ver(bos, 5)
+        time.sleep(.6)
+        t.yanit(t.yolla("dinlen"))
+        k.haber("alarm", "x", "y", 4)
+        time.sleep(1)
+        self.assertEqual(itilen, ["uyan", "uyan"])
+
     def test_kod_yenilenince_eski_telefon_yetkisiz(self):
         t = Telefon(self.ak[0].kapi)
         t.bekle(lambda g: g[0] == "d")

@@ -19,7 +19,8 @@ Kendini günceller: **Ayarlar → Güncelle**. Telefondan da güncellenebilir.
 
 Bilgisayar ile telefon, herkese açık iki MQTT aktarıcısı (HiveMQ ve EMQX) üzerinden konuşur. Her mesaj
 AES-256-GCM ile uçtan uca şifrelidir; anahtar yalnızca eşleştirme karesindedir, aktarıcılar içeriği göremez.
-Eski ya da başka anahtarla gelen komut işletilmez. **Kodu yenile** eski telefonun bağını koparır.
+Eski ya da başka anahtarla gelen komut işletilmez. Oyunlar kapalıyken telefon bağlı kalmaz;
+bot başlayınca bilgisayar onu Google'ın itme sunucusuyla (web push, içeriği yine şifreli) uyandırır. **Kodu yenile** eski telefonun bağını koparır.
 
 ## Geliştirme
 
