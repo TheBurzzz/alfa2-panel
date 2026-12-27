@@ -12,6 +12,8 @@ data class Durum(
     val durak: Boolean, val kilitli: Boolean, val baslik: String, val alt: String, val renk: String,
     val pencere: String, val calisan: Int, val hesaplar: List<Hesap>, val olaylar: List<OlaySatiri>, val ayarlar: List<Ayar>,
 ) {
+    /** İzlenecek bir şey yok: oyunlar kapalı ya da açık olanların günlük süresi dolmuş */
+    val bosta get() = calisan == 0 && hesaplar.all { !it.aciliyor && (!it.acik || it.durum == "sure_doldu") }
     val kalpAcik get() = ayarlar.firstOrNull { it.ad == "kalp" }?.deger != false
 }
 

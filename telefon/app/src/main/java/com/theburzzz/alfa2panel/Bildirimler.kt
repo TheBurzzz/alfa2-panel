@@ -21,6 +21,7 @@ object Bildirimler {
     const val CANLI = 1
     private const val KOPTU = 2
     private const val SONUC = 3
+    @Volatile private var sonBitis = 0.0
     private val sonHaberler = LinkedHashMap<Long, Haber>()
 
     fun kanallar(c: Context) {
@@ -61,8 +62,10 @@ object Bildirimler {
         }
         val calisan = d?.hesaplar?.filter { it.calisiyor }.orEmpty()
         val alt = if (!g.canli || calisan.isEmpty()) "" else listOfNotNull(
-            calisan.mapNotNull { it.sureBitis }.minOrNull()?.let { "Süre ${saat(it)}'${ek(saat(it))} bitiyor" },
-            calisan.mapNotNull { it.yem }.minOrNull()?.let { "en az yem ${binlik(it)}" },
+            calisan.mapNotNull { it.sureBitis }.minOrNull()?.let {
+                if (kotlin.math.abs(it - sonBitis) > 150) sonBitis = it        // bir dakikalık oynamada satır yenilenmesin
+                "Süre ${saat(sonBitis)}'${ek(saat(sonBitis))} bitiyor"
+            },
         ).joinToString(", ")
         return NotificationCompat.Builder(c, "canli").setSmallIcon(if (d?.hesaplar?.any { it.sorun } == true) R.drawable.b_durdu else R.drawable.b_samandira)
             .setGroup("canli").setContentTitle(baslik).setContentText(alt).setContentIntent(ac(c)).setOngoing(true).setOnlyAlertOnce(true).setShowWhen(false)

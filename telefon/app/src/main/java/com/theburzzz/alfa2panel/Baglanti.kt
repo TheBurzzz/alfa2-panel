@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.PowerManager
 import android.util.Log
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -23,7 +24,15 @@ enum class Bilgisayar { BILINMIYOR, VAR, YOK, KAPALI, GUNCELLENIYOR }
 data class Gorunum(
     val kod: String? = null, val bagli: Boolean = false, val internet: Boolean = true, val pc: Bilgisayar = Bilgisayar.BILINMIYOR,
     val durum: Durum? = null, val fark: Double = 0.0,
+    val ekran: Boolean = false, val isBekle: Boolean = false, val dinleniyor: Boolean = false, val uzunYok: Boolean = false,
 ) {
+    /** Arka planda da sürekli bağlı kalmaya (ve bildirim çubuğundaki satıra) gerek var mı */
+    val gerek get() = kod != null && (isBekle || when (pc) {
+        Bilgisayar.VAR -> durum?.bosta != true
+        Bilgisayar.YOK -> !dinleniyor && !uzunYok && (durum?.calisan ?: 0) > 0
+        Bilgisayar.KAPALI -> false
+        else -> !dinleniyor
+    })
     val canli get() = bagli && pc == Bilgisayar.VAR
     fun pcAn() = System.currentTimeMillis() / 1000.0 + fark
 }
@@ -36,6 +45,7 @@ class Yanit(val ok: Boolean, val mesaj: String, val ham: ByteArray = ByteArray(0
  */
 object Baglanti {
     private const val ETIKET = "Alfa2"
+    const val DINLENME = 15 * 60_000L
     var sunucular = listOf(Triple("broker.hivemq.com", 8883, true), Triple("broker.emqx.io", 8883, true))
 
     private val _gorunum = MutableStateFlow(Gorunum())
@@ -62,6 +72,10 @@ object Baglanti {
     private var sonHam: JSONObject? = null
     private var sonGeldi = 0L
     private var arama = 0
+    private var yokBas = 0L
+    private var isNo = 0
+    @Volatile private var bakiyor = false
+    private val acikKal get() = ekranAcik || bakiyor || !_gorunum.value.dinleniyor
 
     private fun simdi() = android.os.SystemClock.elapsedRealtime()
     private val telefonAdi: String by lazy {
@@ -73,7 +87,7 @@ object Baglanti {
         val kod = prefs.getString("kod", null)
         sifre = kod?.let { Sifre(it) }
         sonHam = kod?.let { runCatching { JSONObject(dosya.readText()) }.getOrNull() }
-        _gorunum.value = Gorunum(kod = kod, durum = sonHam?.let { runCatching { durumOku(it) }.getOrNull() }, fark = prefs.getFloat("fark", 0f).toDouble())
+        _gorunum.value = Gorunum(kod = kod, durum = sonHam?.let { runCatching { durumOku(it) }.getOrNull() }, fark = prefs.getFloat("fark", 0f).toDouble(), dinleniyor = prefs.getBoolean("dinleniyor", false))
         val cm = ctx.getSystemService(ConnectivityManager::class.java)
         _gorunum.update { it.copy(internet = cm.activeNetwork != null) }
         cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
@@ -100,7 +114,7 @@ object Baglanti {
         dosya.delete()
         sonHam = null
         sifre = Sifre(kod)
-        _gorunum.value = Gorunum(kod = kod, internet = _gorunum.value.internet)
+        _gorunum.value = Gorunum(kod = kod, internet = _gorunum.value.internet, ekran = ekranAcik)
         pcMesaj = 0
         sira = 0
         mqtt?.kapat()
@@ -113,7 +127,7 @@ object Baglanti {
         prefs.edit().clear().apply()
         dosya.delete()
         sonHam = null
-        _gorunum.value = Gorunum(internet = _gorunum.value.internet)
+        _gorunum.value = Gorunum(internet = _gorunum.value.internet, ekran = ekranAcik)
         mqtt?.kapat()
     }
 
@@ -130,7 +144,7 @@ object Baglanti {
         var hata = 0
         while (true) {
             val s = sifre ?: break
-            if (!_gorunum.value.internet) {
+            if (!_gorunum.value.internet || !acikKal) {
                 bekle(600_000)
                 continue
             }
@@ -205,7 +219,7 @@ object Baglanti {
             pcVar()
         } else _gorunum.update { it.copy(durum = d) }
         if (!yeni.has("haberler")) return
-        if (taze) Uyandirici.kur(ctx, (d.ara + 60) * 1000L)        // sıradaki yoklama gelmezse bak; geldikçe ertelenir
+        if (taze && !_gorunum.value.dinleniyor) Uyandirici.kur(ctx, (d.ara + 60) * 1000L)        // sıradaki yoklama gelmezse bak; geldikçe ertelenir
         dosya.writeText(j.toString())
         prefs.edit().putFloat("fark", _gorunum.value.fark.toFloat()).apply()
         haberler(haberleriOku(yeni), d.an)
@@ -229,9 +243,10 @@ object Baglanti {
         pcMesaj = simdi()
         denenen = 0
         arama++
+        if (prefs.getBoolean("koptu", false)) prefs.edit().putBoolean("koptu", false).apply()
         if (_gorunum.value.pc != Bilgisayar.VAR) {
             Log.i(ETIKET, "bilgisayar var")
-            _gorunum.update { it.copy(pc = Bilgisayar.VAR) }
+            _gorunum.update { it.copy(pc = Bilgisayar.VAR, uzunYok = false) }
             Bildirimler.geriGeldi(ctx)
         }
     }
@@ -268,8 +283,14 @@ object Baglanti {
                 val once = _gorunum.value
                 if (once.pc == Bilgisayar.KAPALI) return@schedule
                 Log.i(ETIKET, "bilgisayara ulaşılamıyor")
+                if (once.pc != Bilgisayar.YOK) yokBas = simdi()
                 _gorunum.update { it.copy(pc = Bilgisayar.YOK) }
-                once.durum?.let { if (it.calisan > 0 && it.kalpAcik) Bildirimler.koptu(ctx, it) }
+                once.durum?.let {
+                    if (it.calisan > 0 && it.kalpAcik && !prefs.getBoolean("koptu", false)) {        // aynı kopmayı bir kez söyle
+                        prefs.edit().putBoolean("koptu", true).apply()
+                        Bildirimler.koptu(ctx, it)
+                    }
+                }
             }
         }, 10, TimeUnit.SECONDS)
     }
@@ -278,6 +299,7 @@ object Baglanti {
     fun yokla() {
         if (sifre == null) return
         baslat()
+        if (_gorunum.value.pc == Bilgisayar.YOK && simdi() - yokBas > 3_600_000) _gorunum.update { it.copy(uzunYok = true) }
         val m = mqtt ?: return uyandir()
         if (!_gorunum.value.bagli) return
         uyanik.acquire(12_000)
@@ -290,8 +312,45 @@ object Baglanti {
         }
     }
 
+    /** İzlenecek bir şey kalmadı: bağlantıyı bırak, ara sıra kısaca bak */
+    fun dinlen() {
+        if (sifre == null) return
+        Log.i(ETIKET, "dinleniyor")
+        prefs.edit().putBoolean("dinleniyor", true).apply()
+        _gorunum.update { it.copy(dinleniyor = true) }
+        Uyandirici.kur(ctx, DINLENME)
+        if (!ekranAcik && !bakiyor) mqtt?.kapat()
+    }
+
+    fun uyan() {
+        if (_gorunum.value.dinleniyor) {
+            Log.i(ETIKET, "uyandı")
+            prefs.edit().putBoolean("dinleniyor", false).apply()
+            _gorunum.update { it.copy(dinleniyor = false) }
+        }
+        baslat()
+        if (mqtt == null) uyandir()
+    }
+
+    /** Dinlenirken kısa bakış: bot bilgisayardan başlatılmışsa uyanılır, kaçan haber varsa gösterilir */
+    suspend fun kisaBak() {
+        if (ekranAcik) return
+        uyanik.acquire(40_000)
+        bakiyor = true
+        val once = pcMesaj
+        _gorunum.update { it.copy(pc = Bilgisayar.BILINMIYOR) }
+        baslat()
+        uyandir()
+        withTimeoutOrNull(27_000) { while (pcMesaj == once && _gorunum.value.pc.let { it != Bilgisayar.YOK && it != Bilgisayar.KAPALI }) delay(250) }
+        delay(1500)
+        bakiyor = false
+        Uyandirici.kur(ctx, DINLENME)
+        if (!acikKal) mqtt?.kapat()
+    }
+
     fun ekran(acik: Boolean) {
         ekranAcik = acik
+        _gorunum.update { it.copy(ekran = acik) }
         if (acik) {
             if (mqtt == null) uyandir()
             izleYolla()
@@ -320,6 +379,11 @@ object Baglanti {
         val y = withTimeoutOrNull(12_000) { c.await() }
         bekleyen.remove(id)
         if (y == null && _gorunum.value.pc == Bilgisayar.VAR && simdi() - pcMesaj > 12_000) ara(0)
+        if (y?.ok == true && k in listOf("ac", "baslat", "yenile")) {        // pencereler açılana kadar bağlı kal
+            val no = ++isNo
+            _gorunum.update { it.copy(isBekle = true) }
+            saatci.schedule({ if (no == isNo) _gorunum.update { it.copy(isBekle = false) } }, 4, TimeUnit.MINUTES)
+        }
         return y ?: Yanit(false, "Bilgisayardan cevap gelmedi, yeniden dene")
     }
 }

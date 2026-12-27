@@ -30,7 +30,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageTk
 
 import kopru
 
-SURUM = "6.0"
+SURUM = "6.1"
 UYGULAMA = "Balık Botu Nöbeti"
 NT = os.name == "nt"
 KOK = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
@@ -1030,6 +1030,7 @@ class BotTakip:
         self.son_alarm = {}
         self.hatirlatma = 0
         self.gizli_haber = self.yem_haber = self.sure_haber = self.basta_haber = False
+        self.sure_bol_an = 0.0
         self.yem_izi = collections.deque(maxlen=240)
         self.foto = None
 
@@ -1177,7 +1178,12 @@ class BotTakip:
                 if self.kalan <= uyari and not self.sure_haber:
                     self.sure_haber = True
                     olay.append(self._olay("sure_az", an, dakika=max(1, round(self.kalan / 60))))
-                elif self.kalan > uyari + 600:
+                # Bir anlık yanlış okuma uyarıyı baştan kurmasın: süre ancak 3 dakika boyunca bol görünürse yenilenmiş say
+                if self.kalan <= uyari + 600:
+                    self.sure_bol_an = 0.0
+                elif not self.sure_bol_an:
+                    self.sure_bol_an = an
+                elif an - self.sure_bol_an > 180:
                     self.sure_haber = False
         return olay
 
@@ -2611,7 +2617,10 @@ class Arayuz:
         if self.durak:
             b, a = "Nöbet duraklatıldı", "Bot durursa telefonuna haber gelmez."
         elif not z:
-            b, a = "Oyun penceresi bulunamadı" if self.son_bakis else "Pencerelere bakılıyor", "Oyundaki Balık Botu paneli aranıyor."
+            if self.son_bakis and not self.duzen.acik:
+                b, a = "Oyunlar kapalı", "Hepsini aç dersen dört pencere açılır."
+            else:
+                b, a = "Oyun penceresi bulunamadı" if self.son_bakis else "Pencerelere bakılıyor", "Oyundaki Balık Botu paneli aranıyor."
         elif len(sorun) == 1:
             t = sorun[0]
             dk = max(1, round((an - t["durum_an"]) / 60))

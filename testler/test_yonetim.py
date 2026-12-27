@@ -188,6 +188,24 @@ class Simge(unittest.TestCase):
 
 
 class Haber(unittest.TestCase):
+    def test_sure_uyarisi_bir_kez(self):
+        """Bir anlık yanlış okuma 'süre bitiyor' haberini yeniden göndermez, gece yenilenen süre gönderir"""
+        t = p.BotTakip("Firefox", {"yem_esik": 0, "sure_uyari_dk": 10, "takilma_dk": 4}, 0, 0)
+        t.durum, t.calisti = "calisiyor", True
+        n = [0]
+
+        def gec(bas, son, kalan):
+            for an in range(bas, son, 2):
+                t.kalan = kalan(an)
+                n[0] += sum(o.tur == "sure_az" for o in t._haberler(an))
+        gec(1000, 1060, lambda an: 1600 - an)
+        gec(1060, 1080, lambda an: 21000)
+        gec(1080, 1500, lambda an: 1600 - an)
+        self.assertEqual(n[0], 1)
+        gec(2000, 2400, lambda an: 21600)
+        gec(2400, 2410, lambda an: 500)
+        self.assertEqual(n[0], 2)
+
     def test_bildirim_dugmesi(self):
         t = mock.MagicMock()
         b = p.Bildirici({"foto": False}, t)

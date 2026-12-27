@@ -17,6 +17,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -26,6 +28,20 @@ class Uygulama : Application() {
         super.onCreate()
         Bildirimler.kanallar(this)
         Baglanti.kur(this)
+        // Bot çalışırken servis ve bildirim satırı ayakta; izlenecek bir şey yoksa ikisi de kalkar
+        CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
+            Baglanti.gorunum.map { Triple(it.kod, it.gerek, it.ekran) }.distinctUntilChanged().collectLatest { (kod, gerek, _) ->
+                if (kod == null) return@collectLatest
+                if (gerek) {
+                    Baglanti.uyan()
+                    NobetServisi.baslat(this@Uygulama)
+                } else {
+                    delay(if (Baglanti.gorunum.value.dinleniyor) 5_000 else 45_000)
+                    NobetServisi.durdur(this@Uygulama)
+                    Baglanti.dinlen()
+                }
+            }
+        }
     }
 }
 
@@ -47,6 +63,7 @@ class NobetServisi : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        ayakta = true
         kapsam.launch {
             var son = ""
             Baglanti.gorunum.map { it.copy(fark = 0.0) }.distinctUntilChanged().collect { g ->
@@ -61,6 +78,7 @@ class NobetServisi : Service() {
     }
 
     override fun onDestroy() {
+        ayakta = false
         kapsam.cancel()
         super.onDestroy()
     }
@@ -68,8 +86,11 @@ class NobetServisi : Service() {
     override fun onBind(i: Intent?): IBinder? = null
 
     companion object {
+        @Volatile private var ayakta = false
+
+        /** Zaten ayaktaysa dokunma: yeniden başlatmak aynı bildirimi yeniden gösteriyor */
         fun baslat(c: Context) {
-            if (Baglanti.eslesti) runCatching { c.startForegroundService(Intent(c, NobetServisi::class.java)) }
+            if (Baglanti.eslesti && !ayakta) runCatching { c.startForegroundService(Intent(c, NobetServisi::class.java)) }
         }
 
         fun durdur(c: Context) {
@@ -82,9 +103,14 @@ class NobetServisi : Service() {
 class Uyandirici : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {
         if (!Baglanti.eslesti) return
-        NobetServisi.baslat(c)
-        Baglanti.baslat()
+        if (Baglanti.gorunum.value.dinleniyor) {
+            kur(c, Baglanti.DINLENME)
+            val bekle = goAsync()
+            CoroutineScope(Dispatchers.Default).launch { try { Baglanti.kisaBak() } finally { bekle.finish() } }
+            return
+        }
         kur(c)
+        if (Baglanti.gorunum.value.gerek) NobetServisi.baslat(c)
         Baglanti.yokla()
     }
 

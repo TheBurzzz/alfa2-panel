@@ -64,6 +64,16 @@ for s in sys.stdin:
     p = s.split(maxsplit=5)
     if p and p[0] == "haber":
         b.haber(p[1], p[5].strip(), "Saat 02:00. Deneme metni.", int(p[2]), resim() if p[4] == "1" else None, [] if p[3] == "-" else p[3].replace("_", " ").split(","))
+    elif p and p[0] in ("bosalt", "calistir"):
+        if p[0] == "bosalt":
+            dolu = json.loads(json.dumps(d))
+            d.update(calisan=0, baslik="Oyunlar kapalı", alt="")
+            for h in d["hesaplar"]:
+                h.update(acik=False, durum="yok", yazi="Kapalı", renk="soluk")
+        else:
+            d.update(dolu)
+        ver()
+        b.zorla = True
     elif p and p[0] == "kapat":
         b.kapat("kapandi")
         break

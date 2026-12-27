@@ -99,14 +99,12 @@ class MainActivity : ComponentActivity() {
 
     private fun esles(kod: String) {
         Baglanti.esles(kod)
-        NobetServisi.baslat(this)
         if (nabiz != null) Baglanti.ekran(true)
     }
 
     override fun onStart() {
         super.onStart()
         izinBak()
-        NobetServisi.baslat(this)
         Baglanti.baslat()
         Baglanti.ekran(true)
         nabiz = lifecycleScope.launch {
