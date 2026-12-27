@@ -18,7 +18,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 object Bildirimler {
-    const val CANLI = 1
+    private const val CANLI = 1
+    private const val BOSTA = 4
+    fun kimlik(g: Gorunum) = if (g.izleniyor) CANLI else BOSTA
     private const val KOPTU = 2
     private const val SONUC = 3
     @Volatile private var sonBitis = 0.0
@@ -36,7 +38,11 @@ object Bildirimler {
         nm.createNotificationChannel(NotificationChannel("uyari", "Yem ve süre uyarıları", NotificationManager.IMPORTANCE_DEFAULT))
         nm.createNotificationChannel(NotificationChannel("bilgi", "Bilgi", NotificationManager.IMPORTANCE_LOW).apply { description = "Bot yeniden çalıştı, günlük süre doldu gibi haberler" })
         nm.createNotificationChannel(NotificationChannel("canli", "Son durum", NotificationManager.IMPORTANCE_LOW).apply {
-            description = "Bildirim çubuğunda duran sessiz durum satırı"
+            description = "Botlar çalışırken bildirim çubuğunda duran sessiz satır"
+            setShowBadge(false)
+        })
+        nm.createNotificationChannel(NotificationChannel("bosta", "Oyunlar kapalıyken durum satırı", NotificationManager.IMPORTANCE_LOW).apply {
+            description = "Kapatırsan satır görünmez, bağlantı ve haberler aynen sürer"
             setShowBadge(false)
         })
     }
@@ -67,7 +73,7 @@ object Bildirimler {
                 "Süre ${saat(sonBitis)}'${ek(saat(sonBitis))} bitiyor"
             },
         ).joinToString(", ")
-        return NotificationCompat.Builder(c, "canli").setSmallIcon(if (d?.hesaplar?.any { it.sorun } == true) R.drawable.b_durdu else R.drawable.b_samandira)
+        return NotificationCompat.Builder(c, if (g.izleniyor) "canli" else "bosta").setSmallIcon(if (d?.hesaplar?.any { it.sorun } == true) R.drawable.b_durdu else R.drawable.b_samandira)
             .setGroup("canli").setContentTitle(baslik).setContentText(alt).setContentIntent(ac(c)).setOngoing(true).setOnlyAlertOnce(true).setShowWhen(false)
             .setColor(0xFF2F7F86.toInt()).setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE).setCategory(NotificationCompat.CATEGORY_STATUS).build()
     }
@@ -149,6 +155,9 @@ object Bildirimler {
     )
 
     fun ayarNiyeti(c: Context): Intent = Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, c.packageName)
+    fun bostaAcik(c: Context) = c.getSystemService(NotificationManager::class.java).getNotificationChannel("bosta")?.importance != NotificationManager.IMPORTANCE_NONE
+    fun bostaNiyeti(c: Context): Intent = Intent(android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, c.packageName).putExtra(android.provider.Settings.EXTRA_CHANNEL_ID, "bosta")
     fun pilNiyeti(c: Context): Intent = Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${c.packageName}"))
 }
 

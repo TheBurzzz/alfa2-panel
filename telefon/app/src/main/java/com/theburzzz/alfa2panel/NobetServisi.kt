@@ -17,8 +17,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -28,30 +26,18 @@ class Uygulama : Application() {
         super.onCreate()
         Bildirimler.kanallar(this)
         Baglanti.kur(this)
-        // Bot çalışırken servis ve bildirim satırı ayakta; izlenecek bir şey yoksa ikisi de kalkar
-        CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
-            Baglanti.gorunum.map { Triple(it.kod, it.gerek, it.ekran) }.distinctUntilChanged().collectLatest { (kod, gerek, _) ->
-                if (kod == null) return@collectLatest
-                if (gerek) {
-                    Baglanti.uyan()
-                    NobetServisi.baslat(this@Uygulama)
-                } else {
-                    delay(if (Baglanti.gorunum.value.dinleniyor) 5_000 else 45_000)
-                    NobetServisi.durdur(this@Uygulama)
-                    Baglanti.dinlen()
-                }
-            }
-        }
     }
 }
 
 /** Uygulama kapalıyken de bağlantıyı açık tutar */
 class NobetServisi : Service() {
+    private val tur = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
+    @Volatile private var sonNo = 0
     private val kapsam = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     override fun onStartCommand(i: Intent?, f: Int, no: Int): Int {
-        val tur = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
-        ServiceCompat.startForeground(this, Bildirimler.CANLI, Bildirimler.canli(this, Baglanti.gorunum.value), tur)
+        ServiceCompat.startForeground(this, Bildirimler.kimlik(Baglanti.gorunum.value), Bildirimler.canli(this, Baglanti.gorunum.value), tur)
+        sonNo = Bildirimler.kimlik(Baglanti.gorunum.value)
         if (!Baglanti.eslesti) {
             stopSelf()
             return START_NOT_STICKY
@@ -68,10 +54,14 @@ class NobetServisi : Service() {
             var son = ""
             Baglanti.gorunum.map { it.copy(fark = 0.0) }.distinctUntilChanged().collect { g ->
                 val b = Bildirimler.canli(this@NobetServisi, g)
-                val yazi = "${b.extras.getCharSequence("android.title")}|${b.extras.getCharSequence("android.text")}|${b.smallIcon?.resId}"
+                val yazi = "${b.extras.getCharSequence("android.title")}|${b.extras.getCharSequence("android.text")}|${b.smallIcon?.resId}|${b.channelId}"
                 if (yazi != son) {
                     son = yazi
-                    if (Baglanti.eslesti) getSystemService(NotificationManager::class.java).notify(Bildirimler.CANLI, b)
+                    if (!Baglanti.eslesti) return@collect
+                    val no = Bildirimler.kimlik(g)
+                    // Satırın türü değişince numarası da değişir: Android eskisini kaldırıp yenisini koyar
+                    if (no != sonNo) runCatching { ServiceCompat.startForeground(this@NobetServisi, no, b, tur) }.onSuccess { sonNo = no }
+                    else getSystemService(NotificationManager::class.java).notify(no, b)
                 }
             }
         }
@@ -103,14 +93,8 @@ class NobetServisi : Service() {
 class Uyandirici : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {
         if (!Baglanti.eslesti) return
-        if (Baglanti.gorunum.value.dinleniyor) {
-            kur(c, Baglanti.DINLENME)
-            val bekle = goAsync()
-            CoroutineScope(Dispatchers.Default).launch { try { Baglanti.kisaBak() } finally { bekle.finish() } }
-            return
-        }
         kur(c)
-        if (Baglanti.gorunum.value.gerek) NobetServisi.baslat(c)
+        NobetServisi.baslat(c)
         Baglanti.yokla()
     }
 
