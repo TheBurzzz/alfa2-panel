@@ -95,6 +95,11 @@ def main():
     pc = Pc()
     print(adb("install", "-r", os.path.join(KOK, "telefon", "Alfa2-Panel.apk"), sure=180))
     kabuk(f"pm grant {PAKET} android.permission.POST_NOTIFICATIONS")
+    kabuk("settings put global hide_error_dialogs 1; am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS")
+    for d in ("Wait", "Close app"):         # öykünücünün kendi ana ekranı bazen takılıyor
+        y = bul(d)
+        if y:
+            kabuk(f"input tap {y[0]} {y[1]}")
     print("Eşleşme")
     kabuk(f"am start -W -n {PAKET}/.MainActivity")
     bekle("eşleşme ekranı", lambda: bul("Kareyi okut"), 40)

@@ -76,9 +76,8 @@ fun haberleriOku(j: JSONObject): List<Haber> = j.optJSONArray("haberler").liste 
 
 private val TR = Locale("tr", "TR")
 fun saat(an: Double): String = SimpleDateFormat("HH:mm", TR).format(Date((an * 1000).toLong()))
-fun gunSaat(an: Double): String = Date((an * 1000).toLong()).let { t ->
-    val gun = SimpleDateFormat("yyyyMMdd", TR)
-    SimpleDateFormat(if (gun.format(t) == gun.format(Date())) "HH:mm" else "dd.MM", TR).format(t)
-}
+/** Son 18 saat için saat, daha eskisi için gün */
+fun gunSaat(an: Double): String =
+    if (System.currentTimeMillis() / 1000.0 - an < 18 * 3600) saat(an) else SimpleDateFormat("dd.MM", TR).format(Date((an * 1000).toLong()))
 fun sureYaz(sn: Int): String = (sn / 60).let { d -> if (d >= 60) "${d / 60} sa ${d % 60} dk" else if (d > 0) "$d dk" else "$sn sn" }
 fun binlik(n: Int): String = String.format(TR, "%,d", n)
