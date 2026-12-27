@@ -196,6 +196,10 @@ def main():
     pc.s.stdin.flush()
     bekle("satır sessizce 'oyunlar kapalı' türüne geçti", lambda: servis() and satir(4) and not satir(), 20)
     kabuk(f"am start -W -n {PAKET}/.MainActivity")
+    time.sleep(2)
+    if bul("Adını değiştir"):
+        kabuk("input keyevent BACK")
+        time.sleep(2)
     dokun("Ayarlar")
     time.sleep(1)
     for _ in range(4):
