@@ -65,6 +65,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.theburzzz.alfa2panel.Bilgisayar
 import com.theburzzz.alfa2panel.Durum
 import com.theburzzz.alfa2panel.Gorunum
@@ -233,12 +236,15 @@ fun HesapIci(h: Hesap, d: Durum, an: Double, canli: Boolean, isler: Isler, kapat
     var izle by remember { mutableStateOf(false) }
     var hata by remember { mutableStateOf("") }
     val komut = { k: String -> isler.komut(k, mapOf("hedef" to h.hedef)); kapat() }
+    val omur = LocalLifecycleOwner.current
     if (izle) LaunchedEffect(h.hedef) {
-        while (true) {
-            val y = isler.goster(h.hedef)
-            hata = if (y.ok) "" else y.mesaj
-            if (y.ok) resim = android.graphics.BitmapFactory.decodeByteArray(y.ham, 0, y.ham.size)?.asImageBitmap()
-            delay(if (y.ok) 2500 else 5000)
+        omur.repeatOnLifecycle(Lifecycle.State.STARTED) {       // uygulamadan çıkınca görüntü istemeyi bırak
+            while (true) {
+                val y = isler.goster(h.hedef)
+                hata = if (y.ok) "" else y.mesaj
+                if (y.ok) resim = android.graphics.BitmapFactory.decodeByteArray(y.ham, 0, y.ham.size)?.asImageBitmap()
+                delay(if (y.ok) 2500 else 5000)
+            }
         }
     }
     Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(top = 20.dp).navigationBarsPadding().padding(bottom = 20.dp), Arrangement.spacedBy(10.dp)) {

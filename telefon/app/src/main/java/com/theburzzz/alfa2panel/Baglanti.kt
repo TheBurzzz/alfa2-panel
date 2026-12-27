@@ -178,7 +178,7 @@ object Baglanti {
         when (j.optString("tur")) {
             "durum" -> durumGeldi(j, taze)
             "burada" -> if (taze) pcVar()
-            "koptu" -> if (j.optString("oturum") == (sonHam?.optString("oturum") ?: "") || taze) supheli()
+            "koptu" -> if (taze) supheli()         // saklanan eskisi bir şey söylemez, yeni bağlantıda zaten sesleniliyor
             "kapandi", "guncelleniyor" -> if (taze || _gorunum.value.pc == Bilgisayar.BILINMIYOR) {
                 arama++
                 Bildirimler.kopmaSil(ctx)
@@ -205,6 +205,7 @@ object Baglanti {
             pcVar()
         } else _gorunum.update { it.copy(durum = d) }
         if (!yeni.has("haberler")) return
+        if (taze) Uyandirici.kur(ctx, (d.ara + 60) * 1000L)        // sıradaki yoklama gelmezse bak; geldikçe ertelenir
         dosya.writeText(j.toString())
         prefs.edit().putFloat("fark", _gorunum.value.fark.toFloat()).apply()
         haberler(haberleriOku(yeni), d.an)
@@ -229,6 +230,7 @@ object Baglanti {
         denenen = 0
         arama++
         if (_gorunum.value.pc != Bilgisayar.VAR) {
+            Log.i(ETIKET, "bilgisayar var")
             _gorunum.update { it.copy(pc = Bilgisayar.VAR) }
             Bildirimler.geriGeldi(ctx)
         }
@@ -238,6 +240,7 @@ object Baglanti {
     private fun supheli() {
         if (_gorunum.value.pc == Bilgisayar.YOK) return
         val no = ++arama
+        Log.i(ETIKET, "bilgisayar düştü dendi")
         uyanik.acquire(80_000)
         saatci.schedule({
             if (no == arama) {
@@ -251,6 +254,7 @@ object Baglanti {
     /** Bilgisayara seslen; 10 sn cevap gelmezse öteki aktarıcıyı dene, orada da yoksa kopuk say */
     private fun ara(kacinci: Int) {
         val no = ++arama
+        Log.i(ETIKET, "bilgisayar aranıyor ($kacinci, aktarıcı $sira)")
         uyanik.acquire(15_000)
         yolla("merhaba")
         saatci.schedule({
@@ -263,6 +267,7 @@ object Baglanti {
                 denenen = 0
                 val once = _gorunum.value
                 if (once.pc == Bilgisayar.KAPALI) return@schedule
+                Log.i(ETIKET, "bilgisayara ulaşılamıyor")
                 _gorunum.update { it.copy(pc = Bilgisayar.YOK) }
                 once.durum?.let { if (it.calisan > 0 && it.kalpAcik) Bildirimler.koptu(ctx, it) }
             }
@@ -281,7 +286,7 @@ object Baglanti {
             runCatching { m.yokla() }.onFailure { m.kapat() }
             saatci.schedule({ if (m.sonGelen == once) m.kapat() }, 8, TimeUnit.SECONDS)
             val ara = _gorunum.value.durum?.ara ?: 480
-            if (simdi() - pcMesaj > (ara * 2 + 60) * 1000L && _gorunum.value.pc != Bilgisayar.KAPALI) ara(0)
+            if (simdi() - pcMesaj > (ara + 45) * 1000L && _gorunum.value.pc != Bilgisayar.KAPALI) ara(0)
         }
     }
 
@@ -312,6 +317,9 @@ object Baglanti {
         val c = CompletableDeferred<Yanit>()
         bekleyen[id] = c
         yolla(k, id) { ek.forEach { (a, v) -> put(a, v) } }
-        return (withTimeoutOrNull(12_000) { c.await() } ?: Yanit(false, "Bilgisayardan cevap gelmedi, yeniden dene")).also { bekleyen.remove(id) }
+        val y = withTimeoutOrNull(12_000) { c.await() }
+        bekleyen.remove(id)
+        if (y == null && _gorunum.value.pc == Bilgisayar.VAR && simdi() - pcMesaj > 12_000) ara(0)
+        return y ?: Yanit(false, "Bilgisayardan cevap gelmedi, yeniden dene")
     }
 }

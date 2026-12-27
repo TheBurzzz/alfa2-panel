@@ -84,16 +84,14 @@ class Uyandirici : BroadcastReceiver() {
         if (!Baglanti.eslesti) return
         NobetServisi.baslat(c)
         Baglanti.baslat()
-        Baglanti.yokla()
         kur(c)
+        Baglanti.yokla()
     }
 
     companion object {
-        private const val ARA = 11 * 60_000L
-
-        fun kur(c: Context) {
+        fun kur(c: Context, sonra: Long = 11 * 60_000L) {
             val p = PendingIntent.getBroadcast(c, 0, Intent(c, Uyandirici::class.java).setAction("yokla"), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-            c.getSystemService(AlarmManager::class.java).setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + ARA, p)
+            c.getSystemService(AlarmManager::class.java).setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + sonra, p)
         }
     }
 }
