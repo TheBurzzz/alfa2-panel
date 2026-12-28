@@ -31,7 +31,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageTk
 import ekranlar
 import kopru
 
-SURUM = "6.4"
+SURUM = "6.5"
 UYGULAMA = "Balık Botu Nöbeti"
 NT = os.name == "nt"
 KOK = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))

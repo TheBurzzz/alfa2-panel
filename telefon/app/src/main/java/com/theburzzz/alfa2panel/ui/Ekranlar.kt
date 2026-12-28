@@ -104,8 +104,8 @@ private fun pcSaati(g: Gorunum): Double {
 private fun SiyahEkran(ekranlar: List<Monitor>, acik: Boolean, degis: (String, Boolean) -> Unit) = Column(Modifier.padding(top = 6.dp)) {
     Text("Ekranı siyah yap", style = yazi(18, FontWeight.SemiBold))
     Text("Ekranlar açık kalır, botlar altında çalışır. Bilgisayarda geri açmak için Ctrl+Alt+S.", Modifier.padding(top = 2.dp), style = yazi(14, renk = Soluk))
-    ekranlar.forEach { e -> Satir(e.ad) { Anahtar(e.kara, acik) { degis(e.no, it) } } }
     if (ekranlar.size > 1) Satir(if (ekranlar.size == 2) "İkisi birden" else "Hepsi birden") { Anahtar(ekranlar.all { it.kara }, acik) { degis("hepsi", it) } }
+    ekranlar.forEach { e -> Satir(e.ad) { Anahtar(e.kara, acik) { degis(e.no, it) } } }
 }
 
 @Composable

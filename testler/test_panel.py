@@ -95,6 +95,10 @@ class Tanima(unittest.TestCase):
             self.assertEqual(k.bul(ekran(ad)), [], ad)
         self.assertEqual(k.bul(Image.open(p.veri("panel.png")).convert("RGB")), [], "bot panelinin kendi çarpısına basılmamalı")
 
+    def test_sanal_monitor_gizli(self):
+        ad = lambda a: {"no": a, "ad": a}
+        self.assertEqual([p.ekranlar.sanal(ad(a)) for a in ("VDD by MTT", "VX2776 Series", "Odyssey G85SB", "Ekran 1", "")], [True, False, False, False, False])
+
     def test_dorde_bolme(self):
         e = [{"no": "a", "ad": "Yan", "yer": (-1920, 0, 0, 1080), "calisma": (-1920, 0, 0, 1040), "ana": False},
              {"no": "b", "ad": "Odyssey G80SD", "yer": (0, 0, 3840, 2160), "calisma": (0, 0, 3840, 2100), "ana": True}]

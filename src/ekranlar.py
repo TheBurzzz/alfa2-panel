@@ -97,6 +97,7 @@ def monitorler(u=None):
     for m in sonuc:
         no, ad = adlar.get(m["no"], ("", ""))
         m["no"], m["ad"] = no or m["no"], ad
+    sonuc = [m for m in sonuc if not sanal(m)] or sonuc
     sonuc.sort(key=lambda m: m["yer"][:2])
     gorulen = set()
     for i, m in enumerate(sonuc, 1):
@@ -105,6 +106,12 @@ def monitorler(u=None):
             m["ad"] += f" ({i})"
         gorulen.add(m["ad"])
     return sonuc
+
+
+def sanal(m):
+    """Yazılımın oluşturduğu, gerçekte olmayan monitör mü (Virtual Display Driver); hiçbir yerde gösterilmez"""
+    ad = m["ad"].lower()
+    return ad.startswith("vdd") or "by mtt" in ad or "virtual display" in ad
 
 
 def oled(m):
