@@ -34,7 +34,7 @@ data class Hesap(
 data class Monitor(val no: String, val ad: String, val kara: Boolean)
 data class OlaySatiri(val metin: String, val renk: String, val an: Double)
 data class Ayar(val ad: String, val metin: String, val aciklama: String, val secenek: List<Pair<String, Int>>?, val deger: Any?)
-data class Haber(val no: Long, val tur: String, val baslik: String, val metin: String, val onem: Int, val foto: Boolean, val hedef: List<String>)
+data class Haber(val no: Long, val tur: String, val baslik: String, val metin: String, val onem: Int, val foto: Boolean, val hedef: List<String>, val cesit: String = "")
 
 private fun <T> JSONArray?.liste(f: (JSONArray, Int) -> T): List<T> = if (this == null) emptyList() else (0 until length()).map { f(this, it) }
 private fun JSONObject.sayi(ad: String): Double? = if (isNull(ad)) null else optDouble(ad).takeIf { !it.isNaN() }
@@ -76,7 +76,7 @@ fun durumOku(j: JSONObject): Durum {
 
 fun haberleriOku(j: JSONObject): List<Haber> = j.optJSONArray("haberler").liste { a, i ->
     val h = a.getJSONObject(i)
-    Haber(h.getLong("no"), h.optString("tur"), h.optString("baslik"), h.optString("metin"), h.optInt("onem", 3), h.optBoolean("foto"), h.optJSONArray("hedef").liste { b, n -> b.getString(n) })
+    Haber(h.getLong("no"), h.optString("tur"), h.optString("baslik"), h.optString("metin"), h.optInt("onem", 3), h.optBoolean("foto"), h.optJSONArray("hedef").liste { b, n -> b.getString(n) }, h.optString("cesit"))
 }
 
 private val TR = Locale("tr", "TR")

@@ -48,7 +48,8 @@ def _user32():
         (u.InvalidateRect, B, [H, ctypes.c_void_p, B]), (u.BeginPaint, wintypes.HDC, [H, ctypes.POINTER(_Boya)]), (u.EndPaint, B, [H, ctypes.POINTER(_Boya)]),
         (u.FillRect, I, [wintypes.HDC, ctypes.POINTER(wintypes.RECT), wintypes.HANDLE]), (u.DrawTextW, I, [wintypes.HDC, wintypes.LPCWSTR, I, ctypes.POINTER(wintypes.RECT), U]),
         (u.EnumDisplayMonitors, B, [wintypes.HDC, ctypes.c_void_p, u.MONPROC, wintypes.LPARAM]), (u.GetMonitorInfoW, B, [wintypes.HANDLE, ctypes.POINTER(_Monitor)]),
-        (u.IsWindow, B, [H]), (u.GetClientRect, B, [H, ctypes.POINTER(wintypes.RECT)]),
+        (u.IsWindow, B, [H]), (u.RedrawWindow, B, [H, ctypes.c_void_p, ctypes.c_void_p, U]),
+        (u.GetDC, wintypes.HDC, [H]), (u.ReleaseDC, I, [H, wintypes.HDC]), (u.GetClientRect, B, [H, ctypes.POINTER(wintypes.RECT)]),
     ):
         f.restype, f.argtypes = don, arg
     return u
@@ -149,24 +150,27 @@ class Karartma(threading.Thread):
 
     ES, HATIRLAT = 0x80000003, 5
 
-    def __init__(self, degisti=lambda: None, siyah=()):
+    def __init__(self, degisti=lambda: None, siyah=(), durt=lambda: None):
         super().__init__(daemon=True, name="karartma")
-        self.degisti, self.siyah, self.isler = degisti, set(siyah), queue.Queue()
+        self.degisti, self.siyah, self.isler, self.durt = degisti, set(siyah), queue.Queue(), durt
+        self.onayli, self.zorla, self.deneme = set(), [], {}         # gerçekten karardığı görülen ekranlar; görüntüyü yenilemeye zorlama anları
         self.pencere, self.ekranlar = {}, []
         self.yazi_son, self.yazi_yer = {}, {}
         self.u = None
 
     def durum(self):
-        """[(no, ad, siyah mı)]"""
-        return [(m["no"], m["ad"], m["no"] in self.siyah) for m in self.ekranlar]
+        """[(no, ad, siyah mı)]; siyah olduğu görülmeden siyah denmez"""
+        return [(m["no"], m["ad"], m["no"] in self.siyah and m["no"] in self.onayli) for m in self.ekranlar]
 
     def ayarla(self, no, acik):
-        """Bir ekranı ('hepsi': bütün ekranları) karart ya da geri aç"""
-        self.isler.put((no, bool(acik)))
+        """Bir ekranı ('hepsi': bütün ekranları) karart ya da geri aç. Dönen sonuc() işin gerçekten olup olmadığını bekleyip söyler"""
+        bitti, oldu = threading.Event(), []
+        self.isler.put((no, bool(acik), lambda x: (oldu.append(x), bitti.set())))
+        return lambda sure=6: bitti.wait(sure) and oldu[0]
 
     def degistir(self):
         """Kısayol: siyah ekran varsa hepsini aç, yoksa hepsini karart"""
-        self.isler.put(("hepsi", not self.siyah))
+        self.isler.put(("hepsi", not self.siyah, lambda x: None))
 
     def run(self):
         """Ana döngü"""
@@ -188,7 +192,7 @@ class Karartma(threading.Thread):
                 except queue.Empty:
                     is_ = None
                 if is_:
-                    no, acik = is_
+                    no, acik, bitti = is_
                     hedef = {e["no"] for e in monitorler(self.u)} | (set() if acik else set(self.siyah)) if no == "hepsi" else {no}
                     self.siyah = self.siyah | hedef if acik else self.siyah - hedef
                     LOG.info("siyah ekranlar: %s", [e["ad"] for e in monitorler(self.u) if e["no"] in self.siyah] or "yok")
@@ -198,7 +202,13 @@ class Karartma(threading.Thread):
                     son = an
                     self._esitle(an)
                     if is_:
+                        # Durgun ekranda Windows yeni görüntüyü göstermeyebiliyor: birkaç kez yenilet, fareyi kıpırdat
+                        self.zorla = [an, an + .3, an + .7, an + 1.2, an + 2, an + 3.5, an + 6]
+                        bitti(all(n in self.onayli for n in hedef & {m["no"] for m in self.ekranlar}) if acik else True)
                         self.degisti()
+                while self.zorla and self.zorla[0] <= an:
+                    self.zorla.pop(0)
+                    self._yenilet()
                 if self.pencere:
                     p = wintypes.POINT()
                     self.u.GetCursorPos(ctypes.byref(p))
@@ -222,6 +232,11 @@ class Karartma(threading.Thread):
     def _kur(self):
         self.u, self.g, self.k = _user32(), ctypes.WinDLL("gdi32"), ctypes.WinDLL("kernel32")
         g, k = self.g, self.k
+        self.dwm = ctypes.WinDLL("dwmapi")
+        HA, I = wintypes.HANDLE, ctypes.c_int
+        for f, don, arg in ((g.CreateCompatibleDC, HA, [HA]), (g.CreateCompatibleBitmap, HA, [HA, I, I]), (g.DeleteObject, I, [HA]), (g.DeleteDC, I, [HA]),
+                            (g.StretchBlt, I, [HA, I, I, I, I, HA, I, I, I, I, wintypes.DWORD]), (g.GetPixel, wintypes.DWORD, [HA, I, I])):
+            f.restype, f.argtypes = don, arg
         k.GetModuleHandleW.restype, k.GetModuleHandleW.argtypes = wintypes.HANDLE, [wintypes.LPCWSTR]
         k.SetThreadExecutionState.argtypes = [wintypes.DWORD]
         g.GetStockObject.restype = g.CreateFontW.restype = g.SelectObject.restype = wintypes.HANDLE
@@ -256,6 +271,54 @@ class Karartma(threading.Thread):
             return 1
         return self.u.DefWindowProcW(h, m, w, l)
 
+    def _yenilet(self):
+        """Ekranın görüntüsünü yenilenmeye zorla"""
+        for h in self.pencere.values():
+            self.u.SetLayeredWindowAttributes(h, 0, 254, 2)
+            self.u.RedrawWindow(h, None, None, 0x0105)
+        self.dwm.DwmFlush()
+        for h in self.pencere.values():
+            self.u.SetLayeredWindowAttributes(h, 0, 255, 2)
+            self.u.RedrawWindow(h, None, None, 0x0105)
+        self.durt()
+        self.dwm.DwmFlush()
+
+    def _karardi(self, yer):
+        """Ekranın o anki görüntüsünden seyrek örnek al: siyah mı"""
+        x0, y0, x1, y1 = yer
+        w, h, g = 96, 54, self.g
+        dc = self.u.GetDC(None)
+        b = g.CreateCompatibleDC(dc)
+        im = g.CreateCompatibleBitmap(dc, w, h)
+        eski = g.SelectObject(b, im)
+        try:
+            if not g.StretchBlt(b, 0, 0, w, h, dc, x0, y0, x1 - x0, y1 - y0, 0x00CC0020):
+                return False
+            siyah = sum(g.GetPixel(b, x, y) & 0xFFFFFF == 0 for y in range(1, h, 4) for x in range(1, w, 4))
+            return siyah >= .97 * len(range(1, h, 4)) * len(range(1, w, 4))
+        finally:
+            g.SelectObject(b, eski)
+            g.DeleteObject(im)
+            g.DeleteDC(b)
+            self.u.ReleaseDC(None, dc)
+
+    def _dogrula(self, no, h, yer):
+        """Örtü yeni kondu: çizilip ekranı kapladığını gör, sonra görüntülerden gizle"""
+        oldu = False
+        for _ in range(8):
+            self.u.SetWindowDisplayAffinity(h, 0)
+            self.u.RedrawWindow(h, None, None, 0x0105)
+            self.dwm.DwmFlush()
+            time.sleep(.04)
+            oldu = self._karardi(yer)
+            if oldu:
+                break
+            self.durt()
+            time.sleep(.1)
+        if not self.u.SetWindowDisplayAffinity(h, 0x11):
+            LOG.warning("siyah ekran görüntülerden gizlenemedi")
+        return oldu
+
     def _yaz(self, no, an):
         """Nasıl açılacağını birkaç saniye göster; hep başka yerde ki iz kalmasın"""
         x0, y0, x1, y1 = next(m["yer"] for m in self.ekranlar if m["no"] == no)
@@ -271,6 +334,7 @@ class Karartma(threading.Thread):
         yer = {m["no"]: m["yer"] for m in yeni if m["no"] in self.siyah}
         for no in [n for n, h in self.pencere.items() if n not in yer or not self.u.IsWindow(h)]:
             self.u.DestroyWindow(self.pencere.pop(no))
+            self.onayli.discard(no)
         for no, (x0, y0, x1, y1) in yer.items():
             ilk = no not in self.pencere
             if ilk:
@@ -279,12 +343,18 @@ class Karartma(threading.Thread):
                 if not h:
                     raise ctypes.WinError(ctypes.get_last_error())
                 self.u.SetLayeredWindowAttributes(h, 0, 255, 2)
-                if not self.u.SetWindowDisplayAffinity(h, 0x11):
-                    LOG.warning("siyah ekran görüntülerden gizlenemedi")
                 self.pencere[no] = h
             self.u.SetWindowPos(self.pencere[no], -1, x0, y0, x1 - x0, y1 - y0, 0x0250 if ilk else 0x0210)
             if ilk:
-                self._yaz(no, an)
+                self.deneme[no] = 0
+            if no not in self.onayli and self.deneme[no] < 6:          # örtü dursun ama görülmeden "siyah" denmesin
+                self.deneme[no] += 1
+                if self._dogrula(no, self.pencere[no], (x0, y0, x1, y1)):
+                    self.onayli.add(no)
+                    self._yaz(no, an)
+                else:
+                    LOG.warning("ekranın karardığı görülemedi (%d. deneme): %s", self.deneme[no], no)
+                fark = True
         if fark:
             self.degisti()
 

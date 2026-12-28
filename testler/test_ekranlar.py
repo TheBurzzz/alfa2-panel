@@ -97,6 +97,24 @@ class Siyah(unittest.TestCase):
             self.karart(False)
         self.assertGreater(int(self.ekran_resmi().max()), 100)
 
+    def test_b2_dogrulama(self):
+        """'Karardı' ancak görüntü gerçekten siyahsa denir; art arda aç kapa hep tutar"""
+        for _ in range(6):
+            self.assertTrue(self.k.ayarla("hepsi", True)())
+            self.assertTrue(all(z for _, _, z in self.k.durum()))
+            self.assertTrue(self.k.ayarla("hepsi", False)())
+            self.assertFalse(any(z for _, _, z in self.k.durum()))
+        time.sleep(1)
+        self.assertFalse(self.k._karardi(self.k.ekranlar[0]["yer"]), "açık ekrana siyah dedi")
+        asil, self.k._karardi = self.k._karardi, lambda yer: False
+        try:
+            self.assertFalse(self.k.ayarla("hepsi", True)(8))
+            self.assertFalse(any(z for _, _, z in self.k.durum()))
+        finally:
+            self.k._karardi = asil
+        self.assertTrue(bekle(lambda: all(z for _, _, z in self.k.durum()), 8), "sonradan kendisi yeniden denemedi")
+        self.karart(False)
+
     def cizim(self, h):
         """Saniyedeki kare sayısı (sayfa başlığından)"""
         no = lambda: int((self.e.baslik(h).split("Alfa ")[1].split() or ["0"])[0])

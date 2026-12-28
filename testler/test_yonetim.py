@@ -102,6 +102,8 @@ class Komut(unittest.TestCase):
         self.assertTrue(p.Arayuz._komut(a, {"k": "kara", "ekran": "hepsi", "deger": False})[0])
         a.karartma.ayarla.assert_called_with("hepsi", False)
         self.assertFalse(p.Arayuz._komut(a, {"k": "kara", "ekran": "yok", "deger": True})[0])
+        a.karartma.ayarla.return_value = lambda: False           # kararmadıysa telefona "oldu" denmez
+        self.assertEqual(p.Arayuz._komut(a, {"k": "kara", "ekran": "hepsi", "deger": True}), (False, "Bütün ekranlar kararmadı, yeniden dene"))
 
     def test_dortlu_ayari_hemen_uygulanir(self):
         a = panel()

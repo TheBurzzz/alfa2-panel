@@ -7,12 +7,16 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.media.AudioAttributes
 import android.media.RingtoneManager
 import android.net.Uri
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -89,18 +93,62 @@ object Bildirimler {
         }
     }
 
-    private fun kur(c: Context, h: Haber): NotificationCompat.Builder {
-        val (kanal, simge) = when {
-            h.tur == "yem_az" || h.durumYem() -> "uyari" to R.drawable.b_yem
-            h.tur == "sure_az" || h.tur == "sure_doldu" -> (if (h.onem >= 3) "uyari" else "bilgi") to R.drawable.b_sure
-            h.tur == "iyi" -> "bilgi" to R.drawable.b_samandira
-            h.tur == "deneme" -> "uyari" to R.drawable.b_samandira
-            else -> (if (h.onem >= 4) "alarm" else "uyari") to R.drawable.b_durdu
+    /** Her haber türünün kendi simgesi ve rengi: kilitli ekranda yazı okunmadan ne olduğu anlaşılsın */
+    enum class Tur(val simge: Int, val renk: Int, val ad: String) {
+        DURDU(R.drawable.b_durdu, 0xFFE5484D.toInt(), "Bot durdu"),
+        DUSTU(R.drawable.b_dustu, 0xFFD6409F.toInt(), "Oyundan düştü"),
+        DONDU(R.drawable.b_dondu, 0xFF3E8EF7.toInt(), "Oyun dondu"),
+        TAKILDI(R.drawable.b_takildi, 0xFFB5642A.toInt(), "Olta atmıyor"),
+        KAPANDI(R.drawable.b_kapandi, 0xFF8E4EC6.toInt(), "Pencere kapandı"),
+        GORUNMUYOR(R.drawable.b_gorunmuyor, 0xFF6B7A82.toInt(), "Bot görülemiyor"),
+        YEM_AZ(R.drawable.b_yem, 0xFFE08600.toInt(), "Yem azaldı"),
+        YEM_BITTI(R.drawable.b_yem_bitti, 0xFFC2410C.toInt(), "Yem bitti"),
+        SURE_AZ(R.drawable.b_sure, 0xFFB98A00.toInt(), "Süre bitiyor"),
+        SURE_DOLDU(R.drawable.b_doldu, 0xFF12806A.toInt(), "Bugünkü süre doldu"),
+        KOPTU(R.drawable.b_koptu, 0xFFA61B2B.toInt(), "Bilgisayara ulaşılamıyor"),
+        IYI(R.drawable.b_iyi, 0xFF3F9142.toInt(), "Yeniden çalışıyor"),
+        SORUN(R.drawable.b_hatirlatma, 0xFFE5484D.toInt(), "Birden çok sorun"),
+        TAMAM(R.drawable.b_tamam, 0xFF3F9142.toInt(), "Komut yapıldı"),
+        DENEME(R.drawable.b_deneme, 0xFF2F7F86.toInt(), "Deneme"),
+    }
+
+    fun tur(h: Haber): Tur = when (h.tur) {
+        "yem_az" -> Tur.YEM_AZ
+        "sure_az" -> Tur.SURE_AZ
+        "sure_doldu" -> Tur.SURE_DOLDU
+        "iyi" -> Tur.IYI
+        "deneme" -> Tur.DENEME
+        "gizli" -> Tur.GORUNMUYOR
+        else -> when (h.cesit) {
+            "panelsiz" -> Tur.DUSTU
+            "dondu" -> Tur.DONDU
+            "takildi" -> Tur.TAKILDI
+            "kapandi" -> Tur.KAPANDI
+            "yem_bitti" -> Tur.YEM_BITTI
+            "okunamiyor", "ufak", "kucuk", "gizli" -> Tur.GORUNMUYOR
+            "karisik" -> Tur.SORUN
+            else -> if (h.baslik.contains("yem bitti")) Tur.YEM_BITTI else Tur.DURDU
         }
-        val b = NotificationCompat.Builder(c, if (h.onem >= 4) "alarm" else kanal).setSmallIcon(simge).setContentTitle(h.baslik).setContentText(h.metin.replace("\n", ", "))
+    }
+
+    /** Kartın sağındaki büyük renkli simge */
+    fun buyuk(c: Context, t: Tur): Bitmap {
+        val n = 192
+        val im = Bitmap.createBitmap(n, n, Bitmap.Config.ARGB_8888)
+        val t2 = Canvas(im)
+        t2.drawCircle(n / 2f, n / 2f, n / 2f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = t.renk })
+        ContextCompat.getDrawable(c, t.simge)!!.mutate().apply { setBounds(n / 5, n / 5, n * 4 / 5, n * 4 / 5) }.draw(t2)
+        return im
+    }
+
+    private fun NotificationCompat.Builder.simgele(c: Context, t: Tur) = setSmallIcon(t.simge).setColor(t.renk).setLargeIcon(buyuk(c, t))
+
+    private fun kur(c: Context, h: Haber): NotificationCompat.Builder {
+        val kanal = if (h.tur == "iyi" || (h.tur == "sure_doldu" && h.onem < 3) || (h.tur == "sure_az" && h.onem < 3)) "bilgi" else "uyari"
+        val b = NotificationCompat.Builder(c, if (h.onem >= 4) "alarm" else kanal).simgele(c, tur(h)).setContentTitle(h.baslik).setContentText(h.metin.replace("\n", ", "))
             .setStyle(NotificationCompat.BigTextStyle().bigText(h.metin)).setContentIntent(ac(c)).setAutoCancel(true).setWhen(h.no).setShowWhen(true)
             .setPriority(if (h.onem >= 4) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
-            .setColor(if (h.onem >= 4) 0xFFFF6A55.toInt() else 0xFF2F7F86.toInt()).setCategory(if (h.onem >= 4) NotificationCompat.CATEGORY_ALARM else NotificationCompat.CATEGORY_STATUS)
+            .setCategory(if (h.onem >= 4) NotificationCompat.CATEGORY_ALARM else NotificationCompat.CATEGORY_STATUS)
         if (h.hedef.isNotEmpty()) {
             val duran = h.tur == "durdu" || h.tur == "basta"
             b.addAction(0, (if (duran) "Botu başlat" else "Yeniden aç") + if (h.hedef.size > 1) " (${h.hedef.size})" else "", dugme(c, if (duran) "baslat" else "yenile", h))
@@ -108,7 +156,6 @@ object Bildirimler {
         return b
     }
 
-    private fun Haber.durumYem() = baslik.contains("yem bitti")
     private fun kimlik(no: Long) = 100 + (no % 1_000_000).toInt()
 
     private fun dugme(c: Context, k: String, h: Haber): PendingIntent = PendingIntent.getBroadcast(
@@ -130,28 +177,28 @@ object Bildirimler {
         val h = synchronized(sonHaberler) { sonHaberler[no] } ?: return
         if (c.getSystemService(NotificationManager::class.java).activeNotifications.none { it.id == kimlik(no) }) return
         val im = BitmapFactory.decodeByteArray(ham, 0, ham.size) ?: return
-        goster(c, kimlik(no), kur(c, h).setLargeIcon(im).setOnlyAlertOnce(true)
+        goster(c, kimlik(no), kur(c, h).setOnlyAlertOnce(true)
             .setStyle(NotificationCompat.BigPictureStyle().bigPicture(im).bigLargeIcon(null as android.graphics.Bitmap?).setSummaryText(h.metin.replace("\n", ", "))))
     }
 
     fun koptu(c: Context, d: Durum) = goster(
-        c, KOPTU, NotificationCompat.Builder(c, "alarm").setSmallIcon(R.drawable.b_koptu).setContentTitle("Bilgisayara ulaşılamıyor")
+        c, KOPTU, NotificationCompat.Builder(c, "alarm").simgele(c, Tur.KOPTU).setContentTitle("Bilgisayara ulaşılamıyor")
             .setStyle(NotificationCompat.BigTextStyle().bigText("Son bilgi ${saat(d.an)}: ${d.calisan} bot çalışıyordu. Bilgisayar kapanmış, uyumuş ya da interneti kesilmiş olabilir."))
             .setContentText("Son bilgi ${saat(d.an)}: ${d.calisan} bot çalışıyordu").setContentIntent(ac(c)).setAutoCancel(true)
-            .setPriority(NotificationCompat.PRIORITY_HIGH).setCategory(NotificationCompat.CATEGORY_ALARM).setColor(0xFFFF6A55.toInt()),
+            .setPriority(NotificationCompat.PRIORITY_HIGH).setCategory(NotificationCompat.CATEGORY_ALARM),
     )
 
     fun kopmaSil(c: Context) = NotificationManagerCompat.from(c).cancel(KOPTU)
 
     fun geriGeldi(c: Context) {
         if (c.getSystemService(NotificationManager::class.java).activeNotifications.none { it.id == KOPTU }) return
-        goster(c, KOPTU, NotificationCompat.Builder(c, "bilgi").setSmallIcon(R.drawable.b_samandira).setContentTitle("Bilgisayar yeniden bağlandı")
-            .setContentIntent(ac(c)).setAutoCancel(true).setTimeoutAfter(600_000).setColor(0xFF2F7F86.toInt()))
+        goster(c, KOPTU, NotificationCompat.Builder(c, "bilgi").simgele(c, Tur.TAMAM).setContentTitle("Bilgisayar yeniden bağlandı")
+            .setContentIntent(ac(c)).setAutoCancel(true).setTimeoutAfter(600_000))
     }
 
     fun sonuc(c: Context, ok: Boolean, metin: String) = goster(
-        c, SONUC, NotificationCompat.Builder(c, if (ok) "bilgi" else "uyari").setSmallIcon(if (ok) R.drawable.b_samandira else R.drawable.b_koptu)
-            .setContentTitle(metin).setContentIntent(ac(c)).setAutoCancel(true).setTimeoutAfter(if (ok) 60_000 else 600_000).setColor(0xFF2F7F86.toInt()),
+        c, SONUC, NotificationCompat.Builder(c, if (ok) "bilgi" else "uyari").simgele(c, if (ok) Tur.TAMAM else Tur.SORUN)
+            .setContentTitle(metin).setContentIntent(ac(c)).setAutoCancel(true).setTimeoutAfter(if (ok) 60_000 else 600_000),
     )
 
     fun ayarNiyeti(c: Context): Intent = Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, c.packageName)

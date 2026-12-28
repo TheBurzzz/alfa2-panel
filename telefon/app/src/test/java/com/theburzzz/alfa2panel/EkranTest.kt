@@ -32,6 +32,37 @@ class EkranTest {
         return Gorunum("K", true, true, pc, d, d.an - System.currentTimeMillis() / 1000.0)
     }
 
+    /** Her haberin simgesi ayrı; hepsi tek görüntüde: üstte küçük (durum çubuğu), altta büyük (kart) */
+    @Test fun simgeler() {
+        val c = k.activity
+        assertEquals(Bildirimler.Tur.entries.size, Bildirimler.Tur.entries.map { it.simge }.toSet().size)
+        val im = Bitmap.createBitmap(5 * 220, 3 * 330, Bitmap.Config.ARGB_8888)
+        val t = android.graphics.Canvas(im)
+        t.drawColor(0xFF101418.toInt())
+        val y = android.graphics.Paint(1).apply { color = -1; textSize = 20f; textAlign = android.graphics.Paint.Align.CENTER }
+        Bildirimler.Tur.entries.forEachIndexed { i, x ->
+            val sx = i % 5 * 220f
+            val sy = i / 5 * 330f
+            c.getDrawable(x.simge)!!.apply { setBounds(sx.toInt() + 86, sy.toInt() + 20, sx.toInt() + 134, sy.toInt() + 68) }.draw(t)
+            t.drawBitmap(Bildirimler.buyuk(c, x), sx + 14, sy + 85, null)
+            t.drawText(x.ad, sx + 110, sy + 305, y)
+        }
+        File("build/ekranlar").mkdirs()
+        File("build/ekranlar/9-simgeler.png").outputStream().use { im.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    @Test fun haberinSimgesi() {
+        fun h(tur: String, cesit: String = "") = Bildirimler.tur(Haber(1, tur, "x", "y", 4, false, emptyList(), cesit))
+        assertEquals(Bildirimler.Tur.SURE_AZ, h("sure_az"))
+        assertEquals(Bildirimler.Tur.SURE_DOLDU, h("sure_doldu", "sure_doldu"))
+        assertEquals(Bildirimler.Tur.DURDU, h("durdu", "durdu"))
+        assertEquals(Bildirimler.Tur.DUSTU, h("alarm", "panelsiz"))
+        assertEquals(Bildirimler.Tur.DONDU, h("hatirlatma", "dondu"))
+        assertEquals(Bildirimler.Tur.YEM_BITTI, h("alarm", "yem_bitti"))
+        assertEquals(Bildirimler.Tur.SORUN, h("alarm", "karisik"))
+        assertEquals(Bildirimler.Tur.DURDU, h("alarm"))
+    }
+
     private fun ciz(ad: String, icerik: @Composable () -> Unit) {
         k.mainClock.autoAdvance = false
         k.setContent { Tema(icerik) }

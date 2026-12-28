@@ -114,6 +114,8 @@ fun AnaEkran(g: Gorunum, eksik: Eksik, yeniSurum: String?, isler: Isler) {
     val an = pcSaati(g)
     var secilen by remember { mutableStateOf<String?>(null) }
     var soru by remember { mutableStateOf(false) }
+    var pcKapat by remember { mutableStateOf(false) }
+    var hepOlay by remember { mutableStateOf(false) }
     val canli = g.canli && d != null
     LazyColumn(Modifier.fillMaxSize().background(Dip)) {
         item {
@@ -129,6 +131,7 @@ fun AnaEkran(g: Gorunum, eksik: Eksik, yeniSurum: String?, isler: Isler) {
                     }
                     Box(Modifier.size(9.dp).background(nokta, CircleShape))
                     Text(metin + if (!g.canli && d != null) ", son bilgi ${gunSaat(d.an)}" else "", Modifier.padding(start = 9.dp).weight(1f), style = yazi(15, renk = Soluk))
+                    if (canli) Dugmecik("AnyDesk", Modifier.padding(end = 4.dp), zemin = AnyDeskKirmizi) { isler.komut("anydesk", emptyMap()) }
                     IconButton(isler.ayarlar) { Icon(painterResource(R.drawable.u_cark), "Ayarlar", Modifier.size(24.dp), Yazi) }
                 }
                 Column(Modifier.padding(horizontal = 20.dp).alpha(if (canli) 1f else .6f)) {
@@ -151,6 +154,13 @@ fun AnaEkran(g: Gorunum, eksik: Eksik, yeniSurum: String?, isler: Isler) {
                     Dugmecik(if (d?.durak == true) "Nöbeti başlat" else "Nöbeti duraklat", Modifier.weight(1f), acik = canli) { isler.komut("nobet", mapOf("deger" to (d?.durak == true))) }
                     Dugmecik("Yerleştir", Modifier.weight(1f), acik = canli) { isler.komut("yerlestir", emptyMap()) }
                 }
+                Row(
+                    Modifier.align(Alignment.CenterHorizontally).heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp)).clickable(canli) { pcKapat = true }.padding(horizontal = 14.dp).alpha(if (canli) 1f else .5f),
+                    Arrangement.spacedBy(8.dp), Alignment.CenterVertically,
+                ) {
+                    Icon(painterResource(R.drawable.u_guc), null, Modifier.size(20.dp), Kotu)
+                    Text("PC'yi kapat", style = yazi(16, FontWeight.Medium))
+                }
                 if (!d?.ekranlar.isNullOrEmpty()) SiyahEkran(d!!.ekranlar, canli) { no, kara -> isler.komut("kara", mapOf("ekran" to no, "deger" to kara)) }
                 if (eksik.bildirim || eksik.pil) Oneri(
                     if (eksik.bildirim) "Bildirim izni kapalı, bot durunca haber veremem." else "Telefon uyurken haberler gecikmesin diye pil kısıtlamasını kaldır.", "İzin ver", isler.izinIste,
@@ -164,16 +174,23 @@ fun AnaEkran(g: Gorunum, eksik: Eksik, yeniSurum: String?, isler: Isler) {
                 HorizontalDivider(Modifier.padding(horizontal = 20.dp), color = Cizgi)
                 Text("Son olaylar", Modifier.padding(start = 20.dp, top = 14.dp, bottom = 6.dp), style = yazi(20, FontWeight.SemiBold))
             }
-            items(d.olaylar) { o ->
+            items(if (hepOlay) d.olaylar else d.olaylar.take(5)) { o ->
                 Row(Modifier.padding(horizontal = 20.dp, vertical = 5.dp)) {
                     Text(gunSaat(o.an), Modifier.width(52.dp), style = yazi(16, renk = Soluk))
                     Text(o.metin, style = yazi(16, renk = renk(o.renk)))
                 }
             }
+            if (d.olaylar.size > 5) item {
+                Text(
+                    if (hepOlay) "Daha az göster" else "Daha fazla göster",
+                    Modifier.padding(horizontal = 8.dp).clip(RoundedCornerShape(10.dp)).clickable { hepOlay = !hepOlay }.padding(horizontal = 12.dp, vertical = 14.dp), style = yazi(15, FontWeight.Medium, Soluk),
+                )
+            }
         }
         item { Spacer(Modifier.navigationBarsPadding().height(24.dp)) }
     }
     d?.hesaplar?.firstOrNull { it.ad == secilen }?.let { HesapSayfasi(it, d, an, canli, isler) { secilen = null } }
+    if (pcKapat) Soru("Bilgisayar kapansın mı?", "Oyunlar ve botlar da kapanır. Bilgisayarı telefondan geri açamazsın.", "Bilgisayarı kapat", { pcKapat = false }) { isler.komut("pckapat", emptyMap()) }
     if (soru) Soru(
         "Bütün oyunlar kapansın mı?", "Firefox IP, Dolphin profilleri ve Dolphin Anty kapanır." + if ((d?.calisan ?: 0) > 0) " Şu an ${d!!.calisan} bot çalışıyor, onlar da durur." else "",
         "Hepsini kapat", { soru = false },
@@ -300,7 +317,6 @@ fun HesapIci(h: Hesap, d: Durum, an: Double, canli: Boolean, isler: Isler, kapat
 fun AyarEkrani(g: Gorunum, eksik: Eksik, surum: String, guncelleme: String, isler: Isler) {
     val d = g.durum
     var ayril by remember { mutableStateOf(false) }
-    var pcKapat by remember { mutableStateOf(false) }
     var sorPanel by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().background(Dip).statusBarsPadding()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -318,9 +334,7 @@ fun AyarEkrani(g: Gorunum, eksik: Eksik, surum: String, guncelleme: String, isle
             }
             Bolum("Bilgisayar")
             Satir("Pencerelerin yerini kaydet", "Şu an durdukları yer yeni düzen olur") { Dugmecik("Kaydet", acik = g.canli) { isler.komut("kaydet", emptyMap()) } }
-            Satir("AnyDesk", "Bilgisayarda AnyDesk'i açar") { Dugmecik("Aç", acik = g.canli) { isler.komut("anydesk", emptyMap()) } }
             Satir("Panel ${d?.surum.orEmpty()}", if (d?.yeniSurum.isNullOrEmpty()) "Yeni sürüm varsa indirip kendini yeniler" else "Yeni sürüm ${d!!.yeniSurum} hazır") { Dugmecik("Güncelle", acik = g.canli) { sorPanel = true } }
-            Satir("Bilgisayarı kapat", "Önce oyunlar kapanır") { Dugmecik("Kapat", tehlike = true, acik = g.canli) { pcKapat = true } }
             Bolum("Telefon")
             Satir("Deneme bildirimi", "Botların durumu fotoğrafıyla gelir") { Dugmecik("Gönder", acik = g.canli) { isler.komut("deneme", emptyMap()) } }
             Satir("Bildirim sesleri", if (eksik.bildirim) "Bildirim izni kapalı" else "Her haber türünün sesi ayrı seçilir") { Dugmecik("Aç", tik = isler.bildirimAyari) }
@@ -336,7 +350,6 @@ fun AyarEkrani(g: Gorunum, eksik: Eksik, surum: String, guncelleme: String, isle
         }
     }
     if (ayril) Soru("Bağ kopsun mu?", "Bu telefona haber gelmez. Yeniden bağlamak için bilgisayardaki kareyi okutman gerekir.", "Ayır", { ayril = false }, isler.ayril)
-    if (pcKapat) Soru("Bilgisayar kapansın mı?", "Oyunlar ve botlar da kapanır. Bilgisayarı telefondan geri açamazsın.", "Bilgisayarı kapat", { pcKapat = false }) { isler.komut("pckapat", emptyMap()) }
     if (sorPanel) Soru("Panel güncellensin mi?", "Yeni sürüm varsa panel yarım dakika kapanıp açılır. Botlar çalışmaya devam eder.", "Güncelle", { sorPanel = false }) { isler.komut("guncelle", emptyMap()) }
 }
 

@@ -157,11 +157,11 @@ class Kopru(threading.Thread):
             self.durum, self.durum_no = durum, self.durum_no + 1
             self.yeni_imza = json.dumps(imza, ensure_ascii=False, sort_keys=True)
 
-    def haber(self, tur, baslik, metin, onem=3, foto=None, hedefler=()):
+    def haber(self, tur, baslik, metin, onem=3, foto=None, hedefler=(), cesit=""):
         """Telefona bildirim yolla"""
         with self.kilit:
             self.haber_no = no = max(self.haber_no + 1, int(time.time() * 1000))
-            h = {"no": no, "tur": tur, "baslik": baslik, "metin": metin, "onem": onem, "foto": bool(foto), "hedef": list(hedefler)}
+            h = {"no": no, "tur": tur, "baslik": baslik, "metin": metin, "onem": onem, "foto": bool(foto), "hedef": list(hedefler), "cesit": cesit}
             self.haberler.append(h)
             if foto:
                 self.fotolar[no] = foto

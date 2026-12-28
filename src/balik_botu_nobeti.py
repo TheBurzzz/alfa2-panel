@@ -31,7 +31,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageTk
 import ekranlar
 import kopru
 
-SURUM = "6.5"
+SURUM = "6.6"
 UYGULAMA = "Balık Botu Nöbeti"
 NT = os.name == "nt"
 KOK = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
@@ -1465,7 +1465,9 @@ class Bildirici(threading.Thread):
             hedef = [x.hedef for x in olaylar if x.hedef and x.durum != "yem_bitti"] if tur in ("alarm", "hatirlatma", "basta") else []
             # Telefondaki bildirimin düğmesi: panel duruyorsa botu başlat, yoksa pencereyi yeniden aç
             duran = hedef and all(x.durum == "durdu" for x in olaylar)
-            self.telefon.haber("durdu" if duran else tur, b, m, o, f, hedef)
+            durumlar = {x.durum for x in olaylar}
+            # Telefon simgeyi buna göre seçer; ayrı ayrı sorunlar tek haberde toplandıysa genel uyarı simgesi
+            self.telefon.haber("durdu" if duran else tur, b, m, o, f, hedef, cesit=durumlar.pop() if len(durumlar) == 1 else "karisik")
 
 
 TARAYICI = (("firefox", "Firefox"), ("google chrome", "Chrome"), ("edge", "Edge"), ("opera", "Opera"), ("brave", "Brave"), ("yandex", "Yandex"), ("vivaldi", "Vivaldi"))
@@ -2723,7 +2725,7 @@ class Arayuz:
         self.bekci = Bekci(self.duzen, lambda: any(z["durum"] == "calisiyor" for z in self.ozetler))
         kara, ayar["kara"] = ayar["kara"], []
         # Güncelleme programı yeniden açtıysa siyah ekranlar siyah kalsın
-        self.karartma = ekranlar.Karartma(lambda: self.gelen.put(("ekranlar",)), kara[1:] if kara and time.time() - kara[0] < 180 else ())
+        self.karartma = ekranlar.Karartma(lambda: self.gelen.put(("ekranlar",)), kara[1:] if kara and time.time() - kara[0] < 180 else (), self._fare_durt)
         self.duzen.durduruluyor, self.duzen.vazgec = self.nobetci.bilerek, self.nobetci.birak
         self.baslik_su, self.duzen_su, self.yeni_surum, self.son_kare = ("Pencerelere bakılıyor", "", "yazi"), "", "", 0.0
         self.durak, self.ozetler, self.sutun = False, [], {}
@@ -2906,6 +2908,11 @@ class Arayuz:
             self.dugme(self.ekran_satir, f"{ad[:18]}: siyah" if k else ad[:18], lambda no=no, k=k: self.karartma.ayarla(no, not k), 112, k, DIP).pack(
                 side="right", padx=(0, round(8 * o) if n or len(durum) > 1 else 0))
         tk.Label(self.ekran_satir, text=f"Geri açma: {ekranlar.KISAYOL}" if siyah else "", bg=DIP, fg=YAZI, font=self.yazi(13), anchor="w").pack(side="left", padx=(round(14 * o), 0))
+
+    def _fare_durt(self):
+        """Fareyi görünmeyecek kadar kıpırdat; kullanıcı dokunmuş sayılmasın"""
+        self.ekran.ekrani_ac()
+        self.duzen.kendi_tik = self.ekran.k.GetTickCount()
 
     def _ayar_degisti(self, ad):
         """Ayarın hemen etkisi olsun"""
@@ -3185,8 +3192,9 @@ class Arayuz:
             isimler = {"hepsi": "Bütün ekranlar", **{n: e for n, e, _ in self.karartma.durum()}}
             if no not in isimler:
                 return False, "Bu ekran şu an bağlı değil"
-            self.karartma.ayarla(no, kara)
-            return True, isimler[no] + (" siyah yapıldı" if kara else " geri açıldı")
+            if not self.karartma.ayarla(no, kara)():
+                return False, isimler[no] + " kararmadı, yeniden dene"
+            return True, isimler[no] + (" siyah, kontrol edildi" if kara else " geri açıldı")
         if ad == "nobet":
             durak = not k.get("deger")
             ui(lambda: self.durak != durak and self._duraklat())

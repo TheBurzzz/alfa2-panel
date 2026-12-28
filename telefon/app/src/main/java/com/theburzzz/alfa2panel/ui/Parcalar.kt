@@ -37,12 +37,12 @@ import androidx.compose.foundation.background
 import androidx.compose.material3.CircularProgressIndicator
 
 @Composable
-fun Dugmecik(metin: String, modifier: Modifier = Modifier, asil: Boolean = false, tehlike: Boolean = false, acik: Boolean = true, bekliyor: Boolean = false, tik: () -> Unit) {
+fun Dugmecik(metin: String, modifier: Modifier = Modifier, asil: Boolean = false, tehlike: Boolean = false, acik: Boolean = true, bekliyor: Boolean = false, zemin: Color? = null, tik: () -> Unit) {
     Button(
         tik, modifier.heightIn(min = 50.dp), enabled = acik && !bekliyor, shape = RoundedCornerShape(10.dp), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
         border = if (tehlike) BorderStroke(1.dp, Kotu.copy(alpha = if (acik) .55f else .2f)) else null,
         colors = ButtonDefaults.buttonColors(
-            containerColor = if (asil) Uyari else if (tehlike) Color.Transparent else Dugme, contentColor = if (asil) Koyu else if (tehlike) Kotu else Yazi,
+            containerColor = zemin ?: if (asil) Uyari else if (tehlike) Color.Transparent else Dugme, contentColor = if (zemin != null) Color.White else if (asil) Koyu else if (tehlike) Kotu else Yazi,
             disabledContainerColor = if (tehlike) Color.Transparent else Dugme.copy(alpha = .45f), disabledContentColor = Soluk.copy(alpha = .7f),
         ),
     ) {
